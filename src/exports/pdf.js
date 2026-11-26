@@ -1,9 +1,17 @@
 import { jsPDF } from "jspdf";
 import "jspdf-autotable";
-import { PRODUCTS, COLS, rowVals, totVals, totals, isLit } from "../lib/calc.js";
+import { PRODUCTS, COLS, rowVals, totVals, totals, isLit, isDeliveryShortfallCol } from "../lib/calc.js";
 import { ugx, lit, dmy } from "../lib/format.js";
 import { downloadFile } from "../lib/download.js";
 import { toast } from "../lib/toast.js";
+
+// Fix 5: 23 columns in one table on A4, even landscape, forces dates
+// and long numbers to wrap one character per line. Split at the same
+// seam the KPI summary already implies (sales/GP vs stock/cost/cash),
+// each half with its own totals row, rather than shrinking fonts
+// further on a single wide table.
+const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const T2_IDX = [0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
 
@@ -50,7 +58,7 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
       ["Fuel GP", ugx(T.fuelGP)],
       ["Non-fuel GP", ugx(T.nfGP)],
       ["Stock gain/(loss) at cost", sgn(T.stockGainLossAtCost, ugx)],
-      ["Delivery shortfall at cost", sgn(T.deliveryShortfallAtCost, ugx)],
+      ["of which delivery shortfall at cost", sgn(T.deliveryShortfallAtCost, ugx)],
       ["Own-use at cost", ugx(T.ownUseAtCost)],
       ["Expenses", ugx(T.expensesTotal)],
       ["Other income", ugx(T.otherIncomeTotal)],
@@ -59,6 +67,17 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
       ["Cash over/short", sgn(T.cashOverShort, ugx)],
       ["Unaccounted sales", T.bankingChecksApplicable ? sgn(T.unaccountedSales, ugx) : "—"],
       ["Cash not banked", T.bankingChecksApplicable ? sgn(T.cashNotBanked, ugx) : "—"],
+      // Fix 4.
+      ["Cash expected", ugx(T.cashExpected)],
+      ["Cash drop declared", ugx(T.cashDrop)],
+      ["Banked — Centenary", ugx(T.bankCentenary)],
+      ...(T.bankExim ? [["Banked — Exim (legacy)", ugx(T.bankExim)]] : []),
+      ["Shell Card", ugx(T.payShellCard)],
+      ["Visa", ugx(T.payVisa)],
+      ["Airtel Pay", ugx(T.payAirtel)],
+      ["MTN MoMo Pay", ugx(T.payMomoMtn)],
+      ["Absa Card", ugx(T.payAbsa)],
+      ...(T.deliveriesMissingDips ? [["Deliveries missing dips", String(T.deliveriesMissingDips)]] : []),
     ],
     columnStyles: { 1: { halign: "right" } },
   });
@@ -67,12 +86,18 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
   doc.autoTable({
     startY: 78, theme: "grid", styles: { fontSize: 9, cellPadding: 4 },
     headStyles: { fillColor: petrol }, margin: { left: 430, right: 32 },
-    head: [["Product", "Litres sold"]],
+    // Fix 4: Stock var (L) added alongside the litres-sold figures
+    // already here.
+    head: [["Product", "Litres sold", "Stock var (L)"]],
     body: [
-      ...PRODUCTS.map(({ k, label }) => [label, lit(T[k.toLowerCase()])]),
-      ["Total", lit(T.litres)],
+      ...PRODUCTS.map(({ k, label }) => [
+        label,
+        lit(T[k.toLowerCase()]),
+        sgn({ PMS: T.stockVarPms, AGO: T.stockVarAgo, VP: T.stockVarVp }[k], lit),
+      ]),
+      ["Total", lit(T.litres), sgn(T.stockVarTotal, lit)],
     ],
-    columnStyles: { 1: { halign: "right" } },
+    columnStyles: { 1: { halign: "right" }, 2: { halign: "right" } },
   });
   const productFinalY = doc.lastAutoTable.finalY;
 
@@ -81,8 +106,13 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
   // the one that happened to be drawn last (doc.lastAutoTable only knows
   // about that most recent call).
   const y = Math.max(summaryFinalY, productFinalY, 78) + 60;
-  const fmt = (v, i) => {
+  // Fix 3c: a delivery-shortfall cell on a day with at least one
+  // delivery missing its dip_before/dip_after reads as "dips not
+  // recorded", never a plain 0 — row is needed here (not just v, i)
+  // to see that day's deliveries_missing_dips count.
+  const fmt = (v, i, row) => {
     if (i === 0) return dmy(v);
+    if (isDeliveryShortfallCol(i) && row?.deliveries_missing_dips > 0) return "dips not recorded";
     if (v == null) return "—";
     // Stock var L / stock gain-loss at cost / delivery shortfall (L, at
     // cost) / net profit / cash over-short / unaccounted sales / cash not
@@ -93,19 +123,39 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
     if ([12, 13, 14, 15, 19, 20, 21, 22].includes(i)) return sgn(v, isLit(i) ? lit : ugx);
     return isLit(i) ? lit(v) : ugx(v);
   };
+  // Fix 5: split at the same seam T1_IDX/T2_IDX name — Sales & GP, then
+  // Stock/costs/cash — rather than one 23-column table that forces
+  // dates and totals to wrap even on landscape A4.
+  const pick = (idx) => (arr) => idx.map((i) => arr[i]);
+  const pickT1 = pick(T1_IDX), pickT2 = pick(T2_IDX);
+  const totalRow = totVals(T);
+
+  doc.setFontSize(12); doc.setTextColor(23, 32, 39);
+  doc.text("Table 1 — Sales & GP", 24, Math.max(y, 250) - 8);
   doc.autoTable({
     startY: Math.max(y, 250), theme: "striped", styles: { fontSize: 7, cellPadding: 2.5, halign: "right" },
-    headStyles: { fillColor: petrol, halign: "right", fontSize: 6.5 },
+    headStyles: { fillColor: petrol, halign: "right", fontSize: 7 },
     footStyles: { fillColor: canopy, textColor: [29, 26, 12], halign: "right" },
     margin: { left: 24, right: 24 }, columnStyles: { 0: { halign: "left" } },
-    // Without this, autoTable repeats the Total row on every page the
-    // table spans — showing the full-period total after only a partial
-    // set of rows on page 1, which reads as if those rows alone summed
-    // to it. It should appear once, after the actual last row.
     showFoot: "lastPage",
-    head: [COLS],
-    body: rows.map((row) => rowVals(row).map(fmt)),
-    foot: [totVals(T).map((v, i) => (i === 0 ? "Total" : fmt(v, i)))],
+    head: [pickT1(COLS)],
+    body: rows.map((row) => pickT1(rowVals(row)).map((v, i) => fmt(v, T1_IDX[i], row))),
+    foot: [pickT1(totalRow).map((v, i) => (T1_IDX[i] === 0 ? "Total" : fmt(v, T1_IDX[i])))],
+  });
+
+  doc.setFontSize(12); doc.setTextColor(23, 32, 39);
+  let t2y = doc.lastAutoTable.finalY + 28;
+  if (t2y > 480) { doc.addPage(); t2y = 40; }
+  doc.text("Table 2 — Stock, costs & cash", 24, t2y - 8);
+  doc.autoTable({
+    startY: t2y, theme: "striped", styles: { fontSize: 7, cellPadding: 2.5, halign: "right" },
+    headStyles: { fillColor: petrol, halign: "right", fontSize: 7 },
+    footStyles: { fillColor: canopy, textColor: [29, 26, 12], halign: "right" },
+    margin: { left: 24, right: 24 }, columnStyles: { 0: { halign: "left" } },
+    showFoot: "lastPage",
+    head: [pickT2(COLS)],
+    body: rows.map((row) => pickT2(rowVals(row)).map((v, i) => fmt(v, T2_IDX[i], row))),
+    foot: [pickT2(totalRow).map((v, i) => (T2_IDX[i] === 0 ? "Total" : fmt(v, T2_IDX[i])))],
   });
 
   doc.setFontSize(12); doc.setTextColor(23, 32, 39);

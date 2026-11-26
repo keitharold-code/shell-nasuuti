@@ -1,11 +1,16 @@
 import * as XLSX from "xlsx";
-import { PRODUCTS, COLS, rowVals, totVals, totals, isLit } from "../lib/calc.js";
+import { PRODUCTS, COLS, rowVals, totVals, totals, isLit, isDeliveryShortfallCol } from "../lib/calc.js";
 import { num, dmy } from "../lib/format.js";
 import { getState } from "../lib/store.js";
 import { downloadFile } from "../lib/download.js";
 import { toast } from "../lib/toast.js";
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
+
+// Fix 5: same two-table seam as the PDF export (Sales & GP, then
+// Stock/costs/cash), here as two sheets instead of one wide "Daily" sheet.
+const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const T2_IDX = [0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 export function exportXlsx(rows, discrepancies, settings, from, to) {
   if (!rows.length) {
@@ -27,8 +32,8 @@ export function exportXlsx(rows, discrepancies, settings, from, to) {
     ["Fuel GP (UGX)", Math.round(T.fuelGP)],
     ["Non-fuel GP (UGX)", Math.round(T.nfGP)],
     ["Stock gain/(loss) at cost (UGX)", Math.round(T.stockGainLossAtCost)],
-    ["Delivery shortfall (L)", +T.deliveryShortfallLitres.toFixed(2)],
-    ["Delivery shortfall at cost (UGX)", Math.round(T.deliveryShortfallAtCost)],
+    ["of which delivery shortfall (L)", +T.deliveryShortfallLitres.toFixed(2)],
+    ["of which delivery shortfall at cost (UGX)", Math.round(T.deliveryShortfallAtCost)],
     ["Own-use at cost (UGX)", Math.round(T.ownUseAtCost)],
     ["Expenses (UGX)", Math.round(T.expensesTotal)],
     ["Other income (UGX)", Math.round(T.otherIncomeTotal)],
@@ -37,17 +42,52 @@ export function exportXlsx(rows, discrepancies, settings, from, to) {
     ["Cash over/short (UGX)", Math.round(T.cashOverShort)],
     ["Unaccounted sales (UGX)", T.bankingChecksApplicable ? Math.round(T.unaccountedSales) : "—"],
     ["Cash not banked (UGX)", T.bankingChecksApplicable ? Math.round(T.cashNotBanked) : "—"],
+    // Fix 4: cash/banking lines the server view already computed but
+    // nothing ever read into the summary.
+    ["Cash expected (UGX)", Math.round(T.cashExpected)],
+    ["Cash drop declared (UGX)", Math.round(T.cashDrop)],
+    ["Banked — Centenary (UGX)", Math.round(T.bankCentenary)],
+    ...(T.bankExim ? [["Banked — Exim, legacy (UGX)", Math.round(T.bankExim)]] : []),
+    ["Shell Card (UGX)", Math.round(T.payShellCard)],
+    ["Visa (UGX)", Math.round(T.payVisa)],
+    ["Airtel Pay (UGX)", Math.round(T.payAirtel)],
+    ["MTN MoMo Pay (UGX)", Math.round(T.payMomoMtn)],
+    ["Absa Card (UGX)", Math.round(T.payAbsa)],
+    ...(T.deliveriesMissingDips ? [["Deliveries missing dips", T.deliveriesMissingDips]] : []),
     [],
-    ["Product", "Litres sold"],
-    ...PRODUCTS.map(({ k, label }) => [label, +T[k.toLowerCase()].toFixed(2)]),
-    ["Total", +T.litres.toFixed(2)],
+    ["Product", "Litres sold", "Stock var (L)"],
+    ...PRODUCTS.map(({ k, label }) => [
+      label,
+      +T[k.toLowerCase()].toFixed(2),
+      +{ PMS: T.stockVarPms, AGO: T.stockVarAgo, VP: T.stockVarVp }[k].toFixed(2),
+    ]),
+    ["Total", +T.litres.toFixed(2), +T.stockVarTotal.toFixed(2)],
   ];
 
-  const roundCell = (v, i) => (i === 0 ? dmy(v) : v == null ? "—" : isLit(i) ? +Number(v).toFixed(2) : Math.round(v));
-  const daily = [
-    COLS,
-    ...rows.map((row) => rowVals(row).map(roundCell)),
-    totVals(T).map((v, i) => (i === 0 ? "Total" : roundCell(v, i))),
+  // Fix 3c: a delivery-shortfall cell on a day with at least one
+  // delivery missing its dip_before/dip_after reads as "dips not
+  // recorded" text, never a plain 0 (row is needed, not just v/i, to
+  // see that day's deliveries_missing_dips count).
+  const roundCell = (v, i, row) => {
+    if (i === 0) return dmy(v);
+    if (isDeliveryShortfallCol(i) && row?.deliveries_missing_dips > 0) return "dips not recorded";
+    if (v == null) return "—";
+    return isLit(i) ? +Number(v).toFixed(2) : Math.round(v);
+  };
+  // Fix 5: two sheets along the same seam as the PDF's two tables,
+  // instead of one 23-column "Daily" sheet.
+  const pick = (idx) => (arr) => idx.map((i) => arr[i]);
+  const pickT1 = pick(T1_IDX), pickT2 = pick(T2_IDX);
+  const totalRow = totVals(T);
+  const dailySalesGp = [
+    pickT1(COLS),
+    ...rows.map((row) => pickT1(rowVals(row)).map((v, i) => roundCell(v, T1_IDX[i], row))),
+    pickT1(totalRow).map((v, i) => (T1_IDX[i] === 0 ? "Total" : roundCell(v, T1_IDX[i]))),
+  ];
+  const dailyStockCostsCash = [
+    pickT2(COLS),
+    ...rows.map((row) => pickT2(rowVals(row)).map((v, i) => roundCell(v, T2_IDX[i], row))),
+    pickT2(totalRow).map((v, i) => (T2_IDX[i] === 0 ? "Total" : roundCell(v, T2_IDX[i]))),
   ];
 
   // v_daily_report carries only computed figures, not every raw input —
@@ -109,7 +149,9 @@ export function exportXlsx(rows, discrepancies, settings, from, to) {
     XLSX.utils.book_append_sheet(wb, ws, name);
   };
   add(summary, "Summary", [34, 18]);
-  add(daily, "Daily", COLS.map((c, i) => (i === 0 ? 12 : 16)));
+  // Fix 5: split in place of the old single 23-column "Daily" sheet.
+  add(dailySalesGp, "Daily - Sales & GP", T1_IDX.map((i) => (i === 0 ? 12 : 16)));
+  add(dailyStockCostsCash, "Daily - Stock, costs & cash", T2_IDX.map((i) => (i === 0 ? 12 : 16)));
   add(detail, "Dips & cash", Array(22).fill(13));
   add(stock, "Stock check", [12, 12, 40, 10, 12, 14, 14, 12, 12, 18, 14]);
   add(prices, "Prices", Array(7).fill(15));

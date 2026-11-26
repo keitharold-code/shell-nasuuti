@@ -1,4 +1,4 @@
-import { PRODUCTS, COLS, rowVals, totVals, totals, isLit, isSgn, isBankingCheck } from "../lib/calc.js";
+import { PRODUCTS, COLS, rowVals, totVals, totals, isLit, isSgn, isBankingCheck, isDeliveryShortfallCol } from "../lib/calc.js";
 import { ugx, lit, dmy, sgn, esc, iso, addDays } from "../lib/format.js";
 import { getState } from "../lib/store.js";
 import { fetchReportRows, fetchDiscrepancies } from "../lib/data.js";
@@ -37,8 +37,12 @@ function setPreset(root) {
   }
 }
 
-function cell(v, i) {
+function cell(v, i, row) {
   if (i === 0) return esc(dmy(v));
+  // Fix 3c: a day with a delivery missing its dip_before/dip_after reads
+  // as "dips not recorded", never a plain 0 — a captured-but-unexplained
+  // shortfall and a genuinely zero one must not look the same.
+  if (isDeliveryShortfallCol(i) && row?.deliveries_missing_dips > 0) return '<span class="hint">dips not recorded</span>';
   if (v == null) return "—";
   const f = isLit(i) ? lit : ugx;
   if (isBankingCheck(i)) {
@@ -99,7 +103,19 @@ async function refresh(root) {
     ["Cash over/short", sgn(T.cashOverShort, ugx)],
     ["Unaccounted sales", T.bankingChecksApplicable ? sgn(T.unaccountedSales, ugx) : "—"],
     ["Cash not banked", T.bankingChecksApplicable ? sgn(T.cashNotBanked, ugx) : "—"],
+    // Fix 4: cash/banking lines the server view already computed but
+    // nothing ever read into the summary.
+    ["Cash expected / drop declared", ugx(T.cashExpected) + " / " + ugx(T.cashDrop)],
+    ["Banked — Centenary", ugx(T.bankCentenary)],
+    ...(T.bankExim ? [["Banked — Exim (legacy)", ugx(T.bankExim)]] : []),
+    ["Shell Card / Visa", ugx(T.payShellCard) + " / " + ugx(T.payVisa)],
+    ["Airtel Pay", ugx(T.payAirtel)],
+    ["MTN MoMo Pay", ugx(T.payMomoMtn)],
+    ["Absa Card", ugx(T.payAbsa)],
     ["Stock discrepancies flagged", String(D.length)],
+    // Fix 3c: a day missing dips reads as "dips not recorded" in the
+    // table above, not a false 0 — this is the period-wide count.
+    ...(T.deliveriesMissingDips ? [["Deliveries missing dips", String(T.deliveriesMissingDips)]] : []),
   ];
   $(root, "kpis").innerHTML = kp
     .map(([l, v, h]) => `<div class="kpi${h ? " hero" : ""}"><span>${l}</span><b class="num">${v}</b></div>`)
@@ -129,7 +145,7 @@ async function refresh(root) {
   }
   let h = "<thead><tr>" + COLS.map((c) => `<th>${c}</th>`).join("") + "</tr></thead><tbody>";
   rows.forEach((row) => {
-    h += `<tr data-d="${row.trading_date}" tabindex="0">` + rowVals(row).map((v, i) => `<td>${cell(v, i)}</td>`).join("") + "</tr>";
+    h += `<tr data-d="${row.trading_date}" tabindex="0">` + rowVals(row).map((v, i) => `<td>${cell(v, i, row)}</td>`).join("") + "</tr>";
   });
   h += "</tbody><tfoot><tr>" + totVals(T).map((v, i) => `<td>${i === 0 ? "Total" : cell(v, i)}</td>`).join("") + "</tr></tfoot>";
   $(root, "rtable").innerHTML = h;

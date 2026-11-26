@@ -291,11 +291,17 @@ export function totals(rows) {
     forecourtSales: 0, fuelGP: 0,
     shop: 0, lpg: 0, lubes: 0, nfGP: 0,
     totalGP: 0, totalSales: 0,
+    stockVarPms: 0, stockVarAgo: 0, stockVarVp: 0,
     stockVarTotal: 0, stockGainLossAtCost: 0,
-    deliveryShortfallLitres: 0, deliveryShortfallAtCost: 0,
+    deliveryShortfallLitres: 0, deliveryShortfallAtCost: 0, deliveriesMissingDips: 0,
     ownUseAtCost: 0, expensesTotal: 0, otherIncomeTotal: 0, netProfit: 0,
     cashOverShort: 0, unaccountedSales: 0, cashNotBanked: 0,
     bankingChecksApplicable: false,
+    // Fix 4: cash/banking lines dropped from the summary in the move to
+    // server-side views (they were never read into totals() at all,
+    // though the columns were already there in v_daily_report).
+    cashExpected: 0, cashDrop: 0, bankCentenary: 0, bankExim: 0,
+    payShellCard: 0, payVisa: 0, payAirtel: 0, payMomoMtn: 0, payAbsa: 0,
   };
   rows.forEach((row) => {
     T.pms += num(row.litres_pms);
@@ -310,15 +316,28 @@ export function totals(rows) {
     T.nfGP += num(row.nf_gp);
     T.totalGP += num(row.total_gp);
     T.totalSales += num(row.total_sales);
+    T.stockVarPms += num(row.stock_var_pms);
+    T.stockVarAgo += num(row.stock_var_ago);
+    T.stockVarVp += num(row.stock_var_vp);
     T.stockVarTotal += num(row.stock_var_total);
     T.stockGainLossAtCost += num(row.stock_gain_loss_at_cost);
     T.deliveryShortfallLitres += num(row.delivery_shortfall_litres);
     T.deliveryShortfallAtCost += num(row.delivery_shortfall_at_cost);
+    T.deliveriesMissingDips += num(row.deliveries_missing_dips);
     T.ownUseAtCost += num(row.own_use_at_cost);
     T.expensesTotal += num(row.expenses_total);
     T.otherIncomeTotal += num(row.other_income_total);
     T.netProfit += num(row.net_profit);
     T.cashOverShort += num(row.cash_over_short);
+    T.cashExpected += num(row.cash_expected);
+    T.cashDrop += num(row.cash_drop);
+    T.bankCentenary += num(row.bank_centenary);
+    T.bankExim += num(row.bank_exim);
+    T.payShellCard += num(row.pay_shell_card);
+    T.payVisa += num(row.pay_visa);
+    T.payAirtel += num(row.pay_airtel);
+    T.payMomoMtn += num(row.pay_momo_mtn);
+    T.payAbsa += num(row.pay_absa);
     if (row.banking_applicable) {
       T.unaccountedSales += num(row.unaccounted_sales);
       T.cashNotBanked += num(row.cash_not_banked);
@@ -354,3 +373,9 @@ export const isSgn = (i) => [12, 13, 14, 15, 19, 20].includes(i);
 // the per-day banking flag turns banking checks on — and must render as an
 // em dash rather than 0, which would read as "checked, fine."
 export const isBankingCheck = (i) => i === 21 || i === 22;
+
+// Delivery shortfall L / at cost: a day where at least one delivery is
+// missing a dip_before or dip_after reads as "dips not recorded" instead
+// of a plain 0 — a captured-but-unexplained delivery and a genuinely
+// zero shortfall must not look identical (Fix 3c).
+export const isDeliveryShortfallCol = (i) => i === 14 || i === 15;
