@@ -282,7 +282,7 @@ async function loadDate(root) {
     listDraftCreditPrepaidDraws(date).catch(() => []),
     draftForecourtCashDrops.list(date).catch(() => []),
     listDraftExpenses(date).catch(() => []),
-    fetchManagerPrices().catch(() => null),
+    fetchManagerPrices(date).catch(() => null),
   ]);
   managerEntry = m;
   nozzles = n;

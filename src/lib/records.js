@@ -301,8 +301,24 @@ export const pettyCashLedger = draftTable("petty_cash_ledger");
 // Manager's read-only price view (5.4: price, never margin)
 // ---------------------------------------------------------------------------
 
-export async function fetchManagerPrices() {
-  const { data, error } = await supabase.from("v_manager_prices").select("*").order("effective_from", { ascending: false }).limit(1).maybeSingle();
+// Takes the trading date and mirrors fn_price_in_force()'s own rule
+// (latest effective_from <= date) -- v_manager_prices is a plain,
+// unfiltered pass-through of every price_sets row ever entered, so
+// without filtering by date here, this always returned whatever price
+// is newest right now rather than what was actually in force on the
+// date the manager is viewing. A manager catching up on an earlier day
+// after a later price change was seeing the WRONG (future-to-that-day)
+// price in the read-only "Pump prices" box -- display only, never fed
+// into buildManagerText() or any stored figure, so no financial data
+// was ever affected by this.
+export async function fetchManagerPrices(date) {
+  const { data, error } = await supabase
+    .from("v_manager_prices")
+    .select("*")
+    .lte("effective_from", date)
+    .order("effective_from", { ascending: false })
+    .limit(1)
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
