@@ -8,6 +8,7 @@ import { listCustomers } from "../lib/data.js";
 import {
   NOZZLES, nozzleProduct,
   fetchDayRecord, startDayRecord, submitManagerPart, saveManagerTextHash,
+  recallManagerSubmission, listDayRecordEvents, listMyOpenDayRecordEvents,
   listNozzleMeters, saveNozzleMeter,
   fetchManagerDayEntry, saveManagerDayEntry,
   draftDeliveries, draftOtherOwnUse,
@@ -30,6 +31,8 @@ let cashDrops = [];
 let stockPurchases = []; // draft_expense_entries, category 'Shop expenses', paid_from 'takings'
 let customers = [];
 let prices = null;
+let myEvents = []; // day_record_events targeted at 'manager' for currentDate, unresolved or not
+let reviewOpen = false;
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -39,6 +42,17 @@ function isEditable() {
   return dayRecord && dayRecord.status === "OPEN";
 }
 
+// Phase 1 (controls/dashboard spec, 1.3): wording for the banner the
+// manager sees when their OWN part got reset by someone else — a
+// director's return/reopen, read off day_record_events rather than the
+// legacy returned_reason column, since a self-recall by THIS role never
+// touches that column and a cascaded reset from the OTHER role's own
+// self-recall never did either.
+const EVENT_LABEL = {
+  director_returned_to_manager: "Returned by a director",
+  director_reopened_to_manager: "Reopened by a director for correction",
+};
+
 function build(root) {
   root.innerHTML = `
     <section class="block">
@@ -47,6 +61,8 @@ function build(root) {
         <div class="status" id="mStatus"></div>
       </div>
       <p class="hint" id="mLateHint"></p>
+      <div id="mBanner"></div>
+      <div id="mBadge" class="hint"></div>
     </section>
 
     <section class="block" id="priceBlock">
@@ -150,8 +166,18 @@ function build(root) {
     <div class="actions">
       <button class="btn primary" id="saveBtn">Save draft</button>
       <button class="btn primary" id="submitBtn">Submit manager part</button>
+      <button class="btn danger" id="recallBtn">Recall my submission</button>
     </div>
     <div id="whatsappPreview" style="margin-top:14px"></div>
+
+    <section class="block hidden" id="reviewPanel">
+      <h2>Review your day <small id="reviewDateLabel"></small></h2>
+      <div id="reviewBody"></div>
+      <div class="actions" style="margin-top:14px">
+        <button class="btn" id="reviewBackBtn">Back to edit</button>
+        <button class="btn primary" id="reviewConfirmBtn">Confirm &amp; submit</button>
+      </div>
+    </section>
   `;
 
   $(root, "date").value = addDays(iso(new Date()), -1);
@@ -162,7 +188,10 @@ function build(root) {
   });
   $(root, "date").addEventListener("change", () => loadDate(root));
   $(root, "saveBtn").addEventListener("click", () => onSaveDraft(root));
-  $(root, "submitBtn").addEventListener("click", () => onSubmit(root));
+  $(root, "submitBtn").addEventListener("click", () => openReview(root));
+  $(root, "recallBtn").addEventListener("click", () => onRecall(root));
+  $(root, "reviewBackBtn").addEventListener("click", () => closeReview(root));
+  $(root, "reviewConfirmBtn").addEventListener("click", () => onSubmit(root));
   $(root, "addDeliveryBtn").addEventListener("click", () => onAddDelivery(root));
   $(root, "deliveriesTable").addEventListener("click", (e) => {
     const b = e.target.closest("[data-del]");
@@ -252,7 +281,10 @@ function dropsReadoutHtml() {
 function applyEditableState(root) {
   const editable = isEditable();
   root.querySelectorAll("input, textarea, select, button").forEach((el) => {
-    if (el.id === "date") return;
+    // "date" always stays pickable; "recallBtn" has its own rule (enabled
+    // exactly when NOT editable, the opposite of everything else here),
+    // set by renderStatus() — leave it alone rather than stomp on it.
+    if (el.id === "date" || el.id === "recallBtn") return;
     el.disabled = !editable;
   });
   const submitBtn = $(root, "submitBtn");
@@ -274,7 +306,7 @@ async function loadDate(root) {
     }
   }
 
-  const [m, n, dv, ou, cr, drops, sp, prc] = await Promise.all([
+  const [m, n, dv, ou, cr, drops, sp, prc, ev] = await Promise.all([
     fetchManagerDayEntry(date).catch(() => null),
     listNozzleMeters(date).catch(() => []),
     draftDeliveries.list(date).catch(() => []),
@@ -283,6 +315,7 @@ async function loadDate(root) {
     draftForecourtCashDrops.list(date).catch(() => []),
     listDraftExpenses(date).catch(() => []),
     fetchManagerPrices(date).catch(() => null),
+    listDayRecordEvents(date).catch(() => []),
   ]);
   managerEntry = m;
   nozzles = n;
@@ -292,11 +325,26 @@ async function loadDate(root) {
   cashDrops = drops;
   stockPurchases = sp.filter((x) => x.category === "Shop expenses" && x.paid_from === "takings");
   prices = prc;
+  myEvents = ev.filter((e) => e.target_role === "manager");
 
   fillForm(root);
   renderTables(root);
   renderStatus(root);
   applyEditableState(root);
+  closeReview(root);
+  renderBadge(root);
+}
+
+// 1.6: a simple count, not tied to the date on screen — "how many of MY
+// days, anywhere, are sitting with something I haven't dealt with yet".
+// A manager is only ever the TARGET of a director's return/reopen —
+// "manager_recalled" is always target_role 'cashier' (it's the OTHER
+// role being told the manager recalled their own submission), so there
+// is no "recalled" badge to show here, only "returned to you".
+async function renderBadge(root) {
+  const open = await listMyOpenDayRecordEvents().catch(() => []);
+  const returned = open.filter((e) => e.action.startsWith("director_")).length;
+  $(root, "mBadge").textContent = returned ? `${returned} day${returned === 1 ? "" : "s"} returned to you` : "";
 }
 
 function fillForm(root) {
@@ -331,9 +379,21 @@ function renderStatus(root) {
   const s = dayRecord?.status || "OPEN";
   const labels = { OPEN: "Open — editable", MANAGER_SUBMITTED: "Submitted — awaiting cashier", CASHIER_SUBMITTED: "Submitted — awaiting approval", APPROVED: "Approved" };
   $(root, "mStatus").textContent = labels[s] || s;
-  $(root, "mLateHint").textContent = dayRecord?.returned_reason
-    ? `Returned for correction: ${dayRecord.returned_reason}`
-    : "";
+
+  const openEvent = myEvents.find((e) => !e.resolved_at);
+  if (openEvent) {
+    $(root, "mBanner").innerHTML = `<div class="notice err">${esc(EVENT_LABEL[openEvent.action] || openEvent.action)}: ${esc(openEvent.reason)}</div>`;
+    $(root, "mLateHint").textContent = "";
+  } else {
+    $(root, "mBanner").innerHTML = "";
+    // Fallback for a return recorded before this event log existed.
+    $(root, "mLateHint").textContent = dayRecord?.returned_reason && s === "OPEN"
+      ? `Returned for correction: ${dayRecord.returned_reason}`
+      : "";
+  }
+
+  const recallBtn = $(root, "recallBtn");
+  if (recallBtn) recallBtn.disabled = !(s === "MANAGER_SUBMITTED" || s === "CASHIER_SUBMITTED");
 }
 
 async function onSaveDraft(root) {
@@ -368,6 +428,81 @@ async function onSaveDraft(root) {
 
 function numOrNull(v) {
   return v === "" || v === undefined || v === null ? null : num(v);
+}
+
+// Pre-submit review screen (spec 1.2). Shown data only — no client-side
+// GP/variance recompute (data.js's own rule: "the client never
+// recomputes GP, stock variance ... it reads the already-computed
+// figures"), since those only exist once v_daily_report has a row for
+// this date, which only happens after approval. The flag list (blocking
+// errors/warnings) is Phase 2 — not built yet, so Confirm & submit is
+// never blocked here; it just saves the draft and submits, same as the
+// old direct-submit button did.
+function reviewBodyHtml() {
+  let h = `<h3>A · Nozzle meters</h3>`;
+  h += NOZZLES.map((id) => {
+    const row = nozzles.find((n) => n.nozzle_id === id) || {};
+    const sold = has(row.opening) && has(row.closing) ? row.closing - row.opening : null;
+    return `<div class="kv"><span>${id}</span><b class="num">${has(row.opening) ? lit(row.opening) : "—"} → ${has(row.closing) ? lit(row.closing) : "—"}${sold !== null ? ` (${lit(sold)} L)` : ""}</b></div>`;
+  }).join("");
+
+  h += `<h3 style="margin-top:14px">B · Tank dips, C · General use, D · Pump-test returns</h3>`;
+  h += kv("Dips at close", `PMS ${lit(managerEntry?.dip_pms || 0)} · AGO ${lit(managerEntry?.dip_ago || 0)} · VP ${lit(managerEntry?.dip_vp || 0)}`);
+
+  h += `<h3 style="margin-top:14px">E · Deliveries</h3>`;
+  h += deliveries.length
+    ? deliveries.map((d) => kv(`${d.product} · ${d.truck_reg || "no truck reg"}`,
+        `invoiced ${lit(d.invoiced_litres)} L — received ${has(d.dip_after) && has(d.dip_before) ? lit(d.dip_after - d.dip_before + (d.litres_sold_during_offload || 0)) : "—"} L`)).join("")
+    : '<div class="hint">None.</div>';
+
+  h += `<h3 style="margin-top:14px">F · Own-use, shop/LPG/lubes, stock purchases</h3>`;
+  h += kv("Non-fuel sales", `Shop ${ugx(managerEntry?.shop_sales || 0)} · LPG ${ugx(managerEntry?.lpg_sales || 0)} · Lubes ${ugx(managerEntry?.lubes_sales || 0)}`);
+  h += kv("Own-use", ownUse.length ? ownUse.map((o) => `${o.product} ${lit(o.litres)}L (${o.reason})`).join(", ") : "None");
+  h += kv("Stock purchases from takings", stockPurchases.length ? stockPurchases.map((s) => ugx(s.amount)).join(", ") : "None");
+
+  h += `<h3 style="margin-top:14px">G · Credit / prepaid draws</h3>`;
+  h += creditDraws.length
+    ? creditDraws.map((c) => kv(c.customers?.name || "—", `${c.type === "credit" ? "Credit" : "Prepaid draw"} · ${ugx(c.amount)}`)).join("")
+    : '<div class="hint">None. Customer running balance against limit arrives in a later phase.</div>';
+
+  h += `<h3 style="margin-top:14px">Day/night cash drops</h3>`;
+  h += kv("Drops", cashDrops.length ? cashDrops.map((c) => `${c.shift}: ${ugx(c.amount)}`).join(", ") : "None recorded");
+
+  h += `<h3 style="margin-top:14px">H · Remarks</h3>`;
+  h += `<div class="hint">${esc(managerEntry?.remarks || "None")}</div>`;
+
+  h += `<div class="notice" style="margin-top:14px">Forecourt sales value and stock variance are calculated by the server once approved — this screen shows what was entered, not the computed figures. Flag list (blocking checks / warnings) arrives in Phase 2.</div>`;
+  return h;
+}
+
+function kv(label, val) {
+  return `<div class="kv"><span>${label}</span><b class="num">${val}</b></div>`;
+}
+
+function openReview(root) {
+  if (!isEditable()) return;
+  reviewOpen = true;
+  $(root, "reviewDateLabel").textContent = dmy(currentDate);
+  $(root, "reviewBody").innerHTML = reviewBodyHtml();
+  $(root, "reviewPanel").classList.remove("hidden");
+  $(root, "reviewPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closeReview(root) {
+  reviewOpen = false;
+  $(root, "reviewPanel").classList.add("hidden");
+}
+
+async function onRecall(root) {
+  const reason = prompt("Reason for recalling your submission (required):");
+  if (!reason || !reason.trim()) return;
+  try {
+    await recallManagerSubmission(currentDate, reason.trim());
+    toast("Recalled — the day is back in draft.");
+    loadDate(root);
+  } catch (err) {
+    toast("Couldn't recall: " + (err.message || ""));
+  }
 }
 
 async function onSubmit(root) {

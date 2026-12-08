@@ -6,6 +6,7 @@ import { num, has, ugx, lit, dmy, iso, addDays, esc } from "../lib/format.js";
 import { listCustomers } from "../lib/data.js";
 import {
   fetchDayRecord, submitCashierPart, saveCashierTextHash,
+  recallCashierSubmission, listDayRecordEvents,
   listNozzleMeters, fetchManagerDayEntry, fetchManagerPrices,
   fetchCashierDayEntry, saveCashierDayEntry,
   listSafeCounts, saveSafeCount, lockSafeCount,
@@ -31,6 +32,8 @@ let stockPurchases = []; // the manager's own takings-paid entries, for confirmi
 let pettyCash = [];
 let customers = [];
 let previewInputs = null; // { prices, grossByProduct, manager, creditSum, otherIncomeSum }
+let myEvents = []; // day_record_events targeted at 'cashier' for currentDate
+let reviewOpen = false;
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -40,6 +43,16 @@ function isEditable() {
   return dayRecord && (dayRecord.status === "OPEN" || dayRecord.status === "MANAGER_SUBMITTED");
 }
 
+// See manager.js's own copy of this for why it's event-based, not
+// returned_reason-based.
+const EVENT_LABEL = {
+  manager_recalled: "The manager recalled their submission",
+  director_returned_to_cashier: "Returned by a director",
+  director_reopened_to_cashier: "Reopened by a director for correction",
+  director_returned_to_manager: "The manager's part was returned by a director — re-check and resubmit",
+  director_reopened_to_manager: "The day was reopened by a director for correction — re-check and resubmit",
+};
+
 function build(root) {
   root.innerHTML = `
     <section class="block">
@@ -48,6 +61,8 @@ function build(root) {
         <div class="status" id="cStatus"></div>
       </div>
       <p class="hint" id="cLateHint"></p>
+      <div id="cBanner"></div>
+      <div id="cBadge" class="hint"></div>
     </section>
 
     <section class="block">
@@ -156,8 +171,18 @@ function build(root) {
 
     <div class="actions">
       <button class="btn primary" id="submitBtn">Submit cashier part</button>
+      <button class="btn danger" id="recallBtn">Recall my submission</button>
     </div>
     <div id="whatsappPreview" style="margin-top:14px"></div>
+
+    <section class="block hidden" id="reviewPanel">
+      <h2>Review your day <small id="reviewDateLabel"></small></h2>
+      <div id="reviewBody"></div>
+      <div class="actions" style="margin-top:14px">
+        <button class="btn" id="reviewBackBtn">Back to edit</button>
+        <button class="btn primary" id="reviewConfirmBtn">Confirm &amp; submit</button>
+      </div>
+    </section>
   `;
 
   $(root, "date").value = addDays(iso(new Date()), -1);
@@ -191,7 +216,10 @@ function build(root) {
     if (b) onDeletePettyCash(root, Number(b.dataset.del));
   });
   $(root, "saveBankingBtn").addEventListener("click", () => onSaveBanking(root));
-  $(root, "submitBtn").addEventListener("click", () => onSubmit(root));
+  $(root, "submitBtn").addEventListener("click", () => openReview(root));
+  $(root, "recallBtn").addEventListener("click", () => onRecall(root));
+  $(root, "reviewBackBtn").addEventListener("click", () => closeReview(root));
+  $(root, "reviewConfirmBtn").addEventListener("click", () => onSubmit(root));
 
   loadCustomers(root);
   loadDate(root);
@@ -264,7 +292,7 @@ function pettyCashTableHtml() {
 function applyEditableState(root) {
   const editable = isEditable();
   root.querySelectorAll("input, textarea, select, button").forEach((el) => {
-    if (el.id === "date") return;
+    if (el.id === "date" || el.id === "recallBtn") return;
     el.disabled = !editable;
   });
   const submitBtn = $(root, "submitBtn");
@@ -280,17 +308,22 @@ async function loadDate(root) {
   currentDate = date;
   dayRecord = await fetchDayRecord(date).catch(() => null);
 
-  const [c, safe, rec, dep, draftExp, pc, prices, nozzles, manager, credits] = await Promise.all([
+  const [c, safe, rec, dep, draftExp, pc, prices, nozzles, manager, credits, ev] = await Promise.all([
     fetchCashierDayEntry(date).catch(() => null),
     listSafeCounts(date).catch(() => []),
     listDraftRecoveries(date).catch(() => []),
     listDraftPrepaidDeposits(date).catch(() => []),
     listDraftExpenses(date).catch(() => []),
     pettyCashLedger.list(date).catch(() => []),
-    fetchManagerPrices().catch(() => null),
+    // Same bug as the one already fixed in manager.js: an unfiltered
+    // call here would price this date's forecourt sales (and so the
+    // Expected cash preview below) at whatever is in force TODAY, not on
+    // the trading date being viewed — wrong the moment prices change.
+    fetchManagerPrices(date).catch(() => null),
     listNozzleMeters(date).catch(() => []),
     fetchManagerDayEntry(date).catch(() => null),
     listDraftCreditPrepaidDraws(date).catch(() => []),
+    listDayRecordEvents(date).catch(() => []),
   ]);
   cashierEntry = c;
   safeCounts = safe;
@@ -300,6 +333,7 @@ async function loadDate(root) {
   takingsPayments = draftExp.filter((x) => !(x.category === "Shop expenses" && x.paid_from === "takings"));
   pettyCash = pc;
   const otherIncome = await draftOtherIncome.list(date).catch(() => []);
+  myEvents = ev.filter((e) => e.target_role === "cashier");
 
   previewInputs = { prices, nozzles, manager, credits, otherIncome };
 
@@ -308,6 +342,21 @@ async function loadDate(root) {
   renderStatus(root);
   renderPreview(root);
   applyEditableState(root);
+  closeReview(root);
+  renderBadge(root);
+}
+
+// 1.6: see manager.js's own copy for why this one (unlike that one) can
+// show both counts — a cashier can be told about a director's own
+// return/reopen AND about the manager having recalled their submission.
+async function renderBadge(root) {
+  const open = await listMyOpenDayRecordEvents().catch(() => []);
+  const recalled = open.filter((e) => e.action === "manager_recalled").length;
+  const returned = open.filter((e) => e.action.startsWith("director_")).length;
+  const parts = [];
+  if (returned) parts.push(`${returned} day${returned === 1 ? "" : "s"} returned to you`);
+  if (recalled) parts.push(`${recalled} day${recalled === 1 ? "" : "s"} recalled`);
+  $(root, "cBadge").textContent = parts.join(" · ");
 }
 
 function fillForm(root) {
@@ -351,7 +400,20 @@ function renderStatus(root) {
     APPROVED: "Approved",
   };
   $(root, "cStatus").textContent = labels[s] || s;
-  $(root, "cLateHint").textContent = dayRecord?.returned_reason ? `Returned for correction: ${dayRecord.returned_reason}` : "";
+
+  const openEvent = myEvents.find((e) => !e.resolved_at);
+  if (openEvent) {
+    $(root, "cBanner").innerHTML = `<div class="notice err">${esc(EVENT_LABEL[openEvent.action] || openEvent.action)}: ${esc(openEvent.reason)}</div>`;
+    $(root, "cLateHint").textContent = "";
+  } else {
+    $(root, "cBanner").innerHTML = "";
+    $(root, "cLateHint").textContent = dayRecord?.returned_reason && (s === "OPEN" || s === "MANAGER_SUBMITTED")
+      ? `Returned for correction: ${dayRecord.returned_reason}`
+      : "";
+  }
+
+  const recallBtn = $(root, "recallBtn");
+  if (recallBtn) recallBtn.disabled = s !== "CASHIER_SUBMITTED";
 }
 
 // Preview only — same "never the source of truth" discipline as Phase
@@ -589,6 +651,72 @@ async function onSaveBanking(root) {
     renderPreview(root);
   } catch (err) {
     toast("Couldn't save: " + (err.message || ""));
+  }
+}
+
+function kv(label, val) {
+  return `<div class="kv"><span>${label}</span><b class="num">${val}</b></div>`;
+}
+
+// Pre-submit review screen (spec 1.2). The counted figure only, never the
+// manager's drop figure, exactly as the blind count already works —
+// nothing here changes what the cashier can see before the day locks.
+// The flag list is Phase 2, same deferral as manager.js's review screen.
+function reviewBodyHtml(root) {
+  const day = safeCounts.find((s) => s.shift === "day");
+  const night = safeCounts.find((s) => s.shift === "night");
+  let h = `<h3>A · Safe count</h3>`;
+  h += kv("Day", day ? `${ugx(day.counted_amount)}${day.locked_at ? " (locked)" : ""}` : "Not counted");
+  h += kv("Night", night ? `${ugx(night.counted_amount)}${night.locked_at ? " (locked)" : ""}` : "Not counted");
+
+  h += `<h3 style="margin-top:14px">B · Payment channels</h3>`;
+  h += kv("Shell Card", ugx(cashierEntry?.pay_shell_card || 0));
+  h += kv("Visa", ugx(cashierEntry?.pay_visa || 0));
+  h += kv("Airtel Pay", ugx(cashierEntry?.pay_airtel || 0));
+  h += kv("MTN MoMo Pay", ugx(cashierEntry?.pay_momo_mtn || 0));
+  h += kv("Absa Card", ugx(cashierEntry?.pay_absa || 0));
+
+  h += `<h3 style="margin-top:14px">C/D · Recoveries &amp; prepaid deposits</h3>`;
+  h += kv("Recoveries", recoveries.length ? recoveries.map((r) => ugx(r.amount)).join(", ") : "None");
+  h += kv("Prepaid deposits", deposits.length ? deposits.map((d) => ugx(d.amount)).join(", ") : "None");
+
+  h += `<h3 style="margin-top:14px">E · Payments from takings &amp; petty cash</h3>`;
+  h += kv("Payments from takings", takingsPayments.length ? takingsPayments.map((t) => ugx(t.amount)).join(", ") : "None");
+  h += kv("Petty cash", pettyCash.length ? pettyCash.map((p) => `${p.event_type} ${ugx(p.amount)}`).join(", ") : "None");
+
+  h += `<h3 style="margin-top:14px">G · Banking</h3>`;
+  h += kv("Banked", ugx(cashierEntry?.bank_centenary || 0));
+  h += kv("Slip no.", esc(cashierEntry?.banking_slip_no || "— none entered —"));
+
+  h += `<h3 style="margin-top:14px">Expected cash</h3>`;
+  h += root ? $(root, "previewReadout").innerHTML : "";
+  h += `<div class="notice" style="margin-top:14px">Flag list (blocking checks / warnings) arrives in Phase 2.</div>`;
+  return h;
+}
+
+function openReview(root) {
+  if (!isEditable()) return;
+  reviewOpen = true;
+  $(root, "reviewDateLabel").textContent = dmy(currentDate);
+  $(root, "reviewBody").innerHTML = reviewBodyHtml(root);
+  $(root, "reviewPanel").classList.remove("hidden");
+  $(root, "reviewPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function closeReview(root) {
+  reviewOpen = false;
+  $(root, "reviewPanel").classList.add("hidden");
+}
+
+async function onRecall(root) {
+  const reason = prompt("Reason for recalling your submission (required):");
+  if (!reason || !reason.trim()) return;
+  try {
+    await recallCashierSubmission(currentDate, reason.trim());
+    toast("Recalled — the cashier part is back in draft.");
+    loadDate(root);
+  } catch (err) {
+    toast("Couldn't recall: " + (err.message || ""));
   }
 }
 

@@ -8,7 +8,8 @@
 import { dmy, ugx, lit, esc } from "../lib/format.js";
 import { fetchDayReport } from "../lib/data.js";
 import {
-  listDayRecords, fetchDayRecord, approveDayRecord, returnDayRecord,
+  listDayRecords, fetchDayRecord, approveDayRecord, returnDayRecord, returnDayRecordToCashier,
+  listDayRecordEvents, unlockSafeCount,
   listNozzleMeters, fetchManagerDayEntry, fetchCashierDayEntry,
   draftDeliveries, draftOtherOwnUse, listDraftCreditPrepaidDraws,
   listDraftRecoveries, listDraftPrepaidDeposits, listDraftExpenses, draftOtherIncome,
@@ -51,7 +52,8 @@ function build(root) {
       <div id="reviewBody"></div>
       <div class="actions" style="margin-top:14px">
         <button class="btn primary" id="approveBtn">Approve</button>
-        <button class="btn danger" id="returnBtn">Return for correction</button>
+        <button class="btn danger" id="returnManagerBtn">Return for correction</button>
+        <button class="btn danger" id="returnCashierBtn">Return to Cashier</button>
         <button class="btn" id="closeReviewBtn">Close</button>
       </div>
     </section>
@@ -65,8 +67,13 @@ function build(root) {
     if (tr) openReview(root, tr.dataset.date);
   });
   $(root, "approveBtn").addEventListener("click", () => onApprove(root));
-  $(root, "returnBtn").addEventListener("click", () => onReturn(root));
+  $(root, "returnManagerBtn").addEventListener("click", () => onReturnToManager(root));
+  $(root, "returnCashierBtn").addEventListener("click", () => onReturnToCashier(root));
   $(root, "closeReviewBtn").addEventListener("click", () => closeReview(root));
+  $(root, "reviewBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-unlock]");
+    if (b) onUnlockSafeCount(root, b.dataset.unlock);
+  });
   refreshInbox(root);
 }
 
@@ -99,6 +106,62 @@ function kv(label, val, cls) {
   return `<div class="kv"><span>${label}</span><b class="num ${cls || ""}">${val}</b></div>`;
 }
 
+function safeCountKv(s) {
+  const label = `${s.shift === "day" ? "Day" : "Night"} safe count`;
+  const val = `${ugx(s.counted_amount)}${s.locked_at ? " (locked)" : ""}`;
+  const unlockBtn = s.locked_at ? ` <button class="btn danger" data-unlock="${s.shift}" style="padding:2px 7px;margin-left:6px">Unlock</button>` : "";
+  return `<div class="kv"><span>${label}</span><b class="num">${val}${unlockBtn}</b></div>`;
+}
+
+function eventsHistoryHtml(events) {
+  if (!events.length) return "";
+  const label = {
+    manager_recalled: "Manager recalled",
+    cashier_recalled: "Cashier recalled",
+    director_returned_to_manager: "Director returned to Manager",
+    director_returned_to_cashier: "Director returned to Cashier",
+    director_reopened_to_manager: "Director reopened (Manager)",
+    director_reopened_to_cashier: "Director reopened (Cashier only)",
+  };
+  let h = "<h3 style='margin-top:16px'>History</h3>";
+  events.forEach((e) => {
+    h += `<div class="hint">${label[e.action] || e.action} → ${e.target_role}: ${esc(e.reason)}${e.resolved_at ? "" : " (not yet resubmitted)"}</div>`;
+  });
+  return h;
+}
+
+// Status → which of the two return/reopen buttons make sense, and their
+// wording. "Return to Manager" and "Reopen (Manager)" are the SAME DB
+// transition (RETURNED, → status OPEN) — the only difference is whether
+// the day was already approved — same for the Cashier pair
+// (RETURNED_TO_CASHIER, → status MANAGER_SUBMITTED). See 0040's migration
+// comment for why one target covers both cases.
+function configureReturnButtons(root, status) {
+  const approveBtn = $(root, "approveBtn");
+  const mgrBtn = $(root, "returnManagerBtn");
+  const cshBtn = $(root, "returnCashierBtn");
+  approveBtn.classList.toggle("hidden", status !== "CASHIER_SUBMITTED");
+  if (status === "APPROVED") {
+    mgrBtn.classList.remove("hidden");
+    mgrBtn.textContent = "Reopen (Manager)";
+    cshBtn.classList.remove("hidden");
+    cshBtn.textContent = "Reopen (Cashier only)";
+  } else if (status === "CASHIER_SUBMITTED") {
+    mgrBtn.classList.remove("hidden");
+    mgrBtn.textContent = "Return for correction";
+    cshBtn.classList.remove("hidden");
+    cshBtn.textContent = "Return to Cashier";
+  } else if (status === "MANAGER_SUBMITTED") {
+    mgrBtn.classList.remove("hidden");
+    mgrBtn.textContent = "Return for correction";
+    cshBtn.classList.add("hidden");
+  } else {
+    // OPEN — nothing submitted yet, nothing to return.
+    mgrBtn.classList.add("hidden");
+    cshBtn.classList.add("hidden");
+  }
+}
+
 async function openReview(root, date) {
   openDate = date;
   $(root, "reviewBlock").classList.remove("hidden");
@@ -106,27 +169,30 @@ async function openReview(root, date) {
   $(root, "reviewBody").innerHTML = '<div class="hint">Loading…</div>';
 
   const rec = await fetchDayRecord(date).catch(() => null);
-  const approved = rec?.status === "APPROVED";
+  const status = rec?.status || "OPEN";
+  const events = await listDayRecordEvents(date).catch(() => []);
+  configureReturnButtons(root, status);
 
-  if (approved) {
-    const dayReport = await fetchDayReport(date).catch(() => null);
+  if (status === "APPROVED") {
+    const [dayReport, safeCounts] = await Promise.all([
+      fetchDayReport(date).catch(() => null),
+      listSafeCounts(date).catch(() => []),
+    ]);
     const r = dayReport?.report;
-    $(root, "reviewBody").innerHTML = r
+    let h = r
       ? kv("Net profit", ugx(r.net_profit)) +
         kv("Total GP", ugx(r.total_gp)) +
         kv("Records expected cash", r.records_live ? ugx(r.records_expected_cash) : "—") +
         kv("Over/(Short)", r.records_live ? ugx(r.records_over_short) : "—", Math.abs(r.records_over_short || 0) > 1 ? "neg" : "") +
-        kv("Not banked", r.records_live ? ugx(r.records_not_banked) : "—")
+        kv("Not banked", r.records_live ? ugx(r.records_not_banked) : "—") +
+        (r.corrected_after_approval ? `<div class="notice err">Corrected after approval: ${esc(r.correction_reason || "")}</div>` : "")
       : '<div class="hint">No approved report found for this date.</div>';
-    $(root, "approveBtn").classList.add("hidden");
-    $(root, "returnBtn").classList.remove("hidden");
-    $(root, "returnBtn").textContent = "Unlock for correction";
+    h += "<h3 style='margin-top:16px'>Safe counts</h3>";
+    h += safeCounts.map(safeCountKv).join("") || '<div class="hint">None.</div>';
+    h += eventsHistoryHtml(events);
+    $(root, "reviewBody").innerHTML = h;
     return;
   }
-
-  $(root, "approveBtn").classList.toggle("hidden", rec?.status !== "CASHIER_SUBMITTED");
-  $(root, "returnBtn").classList.remove("hidden");
-  $(root, "returnBtn").textContent = "Return for correction";
 
   const [nozzles, manager, cashier, deliveries, ownUse, credits, recoveries, deposits, expenses, otherIncome, cashDrops, safeCounts, pettyCash] =
     await Promise.all([
@@ -158,7 +224,7 @@ async function openReview(root, date) {
 
   h += "<h3 style='margin-top:16px'>Cashier</h3>";
   h += kv("Status", rec?.cashier_submitted_at ? "Submitted" + (rec.late_cashier ? " (late)" : "") : "Not yet submitted");
-  h += kv("Safe counts", safeCounts.map((s) => `${s.shift}: ${ugx(s.counted_amount)}${s.locked_at ? " (locked)" : ""}`).join(", ") || "None");
+  h += safeCounts.map(safeCountKv).join("") || kv("Safe counts", "None");
   h += kv("Payment channels", `Shell ${ugx(cashier?.pay_shell_card || 0)} · Visa ${ugx(cashier?.pay_visa || 0)} · Airtel ${ugx(cashier?.pay_airtel || 0)} · MoMo ${ugx(cashier?.pay_momo_mtn || 0)} · Absa ${ugx(cashier?.pay_absa || 0)}`);
   h += kv("Recoveries", recoveries.length ? recoveries.map((r) => ugx(r.amount)).join(", ") : "None");
   h += kv("Prepaid deposits", deposits.length ? deposits.map((d) => ugx(d.amount)).join(", ") : "None");
@@ -166,6 +232,7 @@ async function openReview(root, date) {
   h += kv("Petty cash", pettyCash.length ? pettyCash.map((p) => `${p.event_type} ${ugx(p.amount)}`).join(", ") : "None");
   h += kv("Banking", `${ugx(cashier?.bank_centenary || 0)} — slip ${cashier?.banking_slip_no || "none"}`);
   if (rec?.returned_reason) h += `<div class="notice err">Previously returned: ${esc(rec.returned_reason)}</div>`;
+  h += eventsHistoryHtml(events);
 
   $(root, "reviewBody").innerHTML = h;
 }
@@ -188,17 +255,43 @@ async function onApprove(root) {
   }
 }
 
-async function onReturn(root) {
+async function onReturnToManager(root) {
   if (!openDate) return;
-  const reason = prompt("Reason for returning this day (required):");
+  const reason = prompt("Reason (required):");
   if (!reason || !reason.trim()) return;
   try {
     await returnDayRecord(openDate, reason.trim());
-    toast("Day returned for correction.");
+    toast("Done.");
     closeReview(root);
     refreshInbox(root);
   } catch (err) {
-    toast("Couldn't return: " + (err.message || ""));
+    toast("Couldn't do that: " + (err.message || ""));
+  }
+}
+
+async function onReturnToCashier(root) {
+  if (!openDate) return;
+  const reason = prompt("Reason (required):");
+  if (!reason || !reason.trim()) return;
+  try {
+    await returnDayRecordToCashier(openDate, reason.trim());
+    toast("Done.");
+    closeReview(root);
+    refreshInbox(root);
+  } catch (err) {
+    toast("Couldn't do that: " + (err.message || ""));
+  }
+}
+
+async function onUnlockSafeCount(root, shift) {
+  const reason = prompt(`Reason for unlocking the ${shift} safe count (required):`);
+  if (!reason || !reason.trim()) return;
+  try {
+    await unlockSafeCount(openDate, shift, reason.trim());
+    toast("Safe count unlocked.");
+    openReview(root, openDate);
+  } catch (err) {
+    toast("Couldn't unlock: " + (err.message || ""));
   }
 }
 

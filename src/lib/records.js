@@ -52,7 +52,57 @@ async function transition(date, target, reason) {
 export const submitManagerPart = (date) => transition(date, "MANAGER_SUBMITTED");
 export const submitCashierPart = (date) => transition(date, "CASHIER_SUBMITTED");
 export const approveDayRecord = (date) => transition(date, "APPROVED");
+
+// "Return to Manager" (admin only) — also how a director reopens an
+// approved day for the MANAGER side (spec 1.4/1.5): status goes to OPEN
+// either way, which is the same thing a full reopen needs, so there is
+// only one DB target for both (0040's migration comment explains why).
 export const returnDayRecord = (date, reason) => transition(date, "RETURNED", reason);
+// "Return to Cashier" (admin only) — leaves the manager's submitted
+// figures untouched; also how a director reopens an approved day
+// "cashier only" (manager's approved figures stay locked, since
+// can_manager_edit() only opens up at status = OPEN, not MANAGER_SUBMITTED).
+export const returnDayRecordToCashier = (date, reason) => transition(date, "RETURNED_TO_CASHIER", reason);
+
+// Self-recall (manager/cashier, not admin) — Phase 1 (1.3). Separate RPCs,
+// not transition_day_record() targets, since the authorisation and the
+// cascading-notification rule are role-specific rather than admin-only.
+export async function recallManagerSubmission(date, reason) {
+  const { data, error } = await supabase.rpc("recall_manager_submission", { p_trading_date: date, p_reason: reason });
+  if (error) throw error;
+  return data;
+}
+export async function recallCashierSubmission(date, reason) {
+  const { data, error } = await supabase.rpc("recall_cashier_submission", { p_trading_date: date, p_reason: reason });
+  if (error) throw error;
+  return data;
+}
+
+// Director-only safe-count unlock (1.3) — the one gap in 0021's RLS
+// (safe_counts_update hard-codes "locked_at is null", no admin branch).
+export async function unlockSafeCount(date, shift, reason) {
+  const { data, error } = await supabase.rpc("unlock_safe_count", { p_trading_date: date, p_shift: shift, p_reason: reason });
+  if (error) throw error;
+  return data;
+}
+
+// day_record_events (1.6 badges + per-role banners). RLS already scopes
+// every row to who's allowed to see it (admin, or the targeted role for
+// their own stand-in/role dates) — no client-side role filter needed.
+export async function listDayRecordEvents(date) {
+  const { data, error } = await supabase.from("day_record_events").select("*").eq("trading_date", date).order("id");
+  if (error) throw error;
+  return data;
+}
+
+// Every unresolved event visible to me, across all dates — the badge
+// count for "N days recalled" / "N days returned to you" on the
+// manager/cashier home screen.
+export async function listMyOpenDayRecordEvents() {
+  const { data, error } = await supabase.from("day_record_events").select("*").is("resolved_at", null).order("created_at", { ascending: false });
+  if (error) throw error;
+  return data;
+}
 
 export async function saveManagerTextHash(date, hash) {
   const { error } = await supabase.from("day_records").update({ manager_text_hash: hash }).eq("trading_date", date);
