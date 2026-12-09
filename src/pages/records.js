@@ -10,6 +10,7 @@ import { fetchDayReport } from "../lib/data.js";
 import {
   listDayRecords, fetchDayRecord, approveDayRecord, returnDayRecord, returnDayRecordToCashier,
   listDayRecordEvents, unlockSafeCount, fetchDayFlags, listFlagExplanations,
+  fetchDayExceptions, listExceptionReviews, reviewException, unreviewException, approveAllCleanDays,
   listNozzleMeters, fetchManagerDayEntry, fetchCashierDayEntry,
   draftDeliveries, draftOtherOwnUse, listDraftCreditPrepaidDraws,
   listDraftRecoveries, listDraftPrepaidDeposits, listDraftExpenses, draftOtherIncome,
@@ -20,6 +21,8 @@ import { toast } from "../lib/toast.js";
 let records = [];
 let statusFilter = "";
 let openDate = null;
+let reviewExceptions = []; // fn_day_exceptions() result for openDate
+let reviewReviews = []; // day_exception_reviews for openDate
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -46,6 +49,7 @@ function build(root) {
         </select>
       </label>
       <div class="tscroll" style="margin-top:10px"><table id="inboxTable"></table></div>
+      <button class="btn primary" id="approveAllCleanBtn" style="margin-top:10px">Approve all clean days</button>
     </section>
     <section class="block hidden" id="reviewBlock">
       <h2>Day review <small id="reviewDate"></small></h2>
@@ -70,9 +74,14 @@ function build(root) {
   $(root, "returnManagerBtn").addEventListener("click", () => onReturnToManager(root));
   $(root, "returnCashierBtn").addEventListener("click", () => onReturnToCashier(root));
   $(root, "closeReviewBtn").addEventListener("click", () => closeReview(root));
+  $(root, "approveAllCleanBtn").addEventListener("click", () => onApproveAllClean(root));
   $(root, "reviewBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-unlock]");
     if (b) onUnlockSafeCount(root, b.dataset.unlock);
+  });
+  $(root, "reviewBody").addEventListener("change", (e) => {
+    const ex = e.target.closest("[data-exception]");
+    if (ex) onToggleException(root, ex.dataset.exception, ex.checked);
   });
   refreshInbox(root);
 }
@@ -130,9 +139,8 @@ function eventsHistoryHtml(events) {
   return h;
 }
 
-// Read-only for now — Phase 2 computes the flags and the explanations
-// behind them; Phase 3's "tick every exception before Approve is
-// enabled" panel is its own, separate piece of work, not built here.
+// Read-only — for a day not yet CASHIER_SUBMITTED, there is nothing to
+// approve yet, so this is just preview context, not Phase 3's tick-gate.
 function flagsReadonlyHtml(flags, explanations) {
   if (!flags.length) return "";
   let h = "<h3 style='margin-top:16px'>Flags</h3>";
@@ -143,6 +151,28 @@ function flagsReadonlyHtml(flags, explanations) {
       const ex = explanations.find((e) => e.role === f.role && e.flag_code === f.code);
       h += `<div class="notice warn">[${f.role}] ${esc(f.message)}${ex ? ` — <i>${esc(ex.explanation)}</i>` : " (not yet explained)"}</div>`;
     }
+  });
+  return h;
+}
+
+// Phase 3: the approval exceptions panel — every item fn_day_exceptions()
+// lists (a still-firing warning, or a recall/return/reopen event),
+// shown with the staff's own explanation where one applies, a tick box,
+// and who/when it was reviewed. interactive=false (an already-APPROVED
+// day) shows the same list fixed, disabled, as a record of what was
+// reviewed before approving.
+function exceptionsPanelHtml(exceptions, reviews, explanations, interactive) {
+  if (!exceptions.length) return '<h3 style="margin-top:16px">Exceptions</h3><div class="hint">None — this day is clean.</div>';
+  let h = "<h3 style='margin-top:16px'>Exceptions <small>tick each one before approving</small></h3>";
+  exceptions.forEach((ex) => {
+    const review = reviews.find((r) => r.exception_key === ex.exception_key);
+    const explanation = ex.kind === "warning" ? explanations.find((e) => e.role === ex.role && e.flag_code === ex.exception_key.split(":")[2]) : null;
+    h += `<div class="notice ${review ? "" : "warn"}">
+      <label style="display:flex;align-items:flex-start;gap:8px">
+        <input type="checkbox" data-exception="${esc(ex.exception_key)}" style="width:auto;margin-top:2px" ${review ? "checked" : ""} ${interactive ? "" : "disabled"}>
+        <span>[${ex.role}] ${esc(ex.summary)}${explanation ? ` — <i>${esc(explanation.explanation)}</i>` : ""}</span>
+      </label>
+    </div>`;
   });
   return h;
 }
@@ -179,6 +209,13 @@ function configureReturnButtons(root, status) {
   }
 }
 
+function updateApproveEnabled(root, status) {
+  const approveBtn = $(root, "approveBtn");
+  if (status !== "CASHIER_SUBMITTED") return; // already hidden by configureReturnButtons
+  const allReviewed = reviewExceptions.every((ex) => reviewReviews.some((r) => r.exception_key === ex.exception_key));
+  approveBtn.disabled = !allReviewed;
+}
+
 async function openReview(root, date) {
   openDate = date;
   $(root, "reviewBlock").classList.remove("hidden");
@@ -187,8 +224,20 @@ async function openReview(root, date) {
 
   const rec = await fetchDayRecord(date).catch(() => null);
   const status = rec?.status || "OPEN";
-  const events = await listDayRecordEvents(date).catch(() => []);
+  const explanations = await listFlagExplanations(date).catch(() => []);
   configureReturnButtons(root, status);
+
+  if (status === "CASHIER_SUBMITTED" || status === "APPROVED") {
+    const [exceptions, reviews] = await Promise.all([
+      fetchDayExceptions(date).catch(() => []),
+      listExceptionReviews(date).catch(() => []),
+    ]);
+    reviewExceptions = exceptions;
+    reviewReviews = reviews;
+  } else {
+    reviewExceptions = [];
+    reviewReviews = [];
+  }
 
   if (status === "APPROVED") {
     const [dayReport, safeCounts] = await Promise.all([
@@ -206,12 +255,12 @@ async function openReview(root, date) {
       : '<div class="hint">No approved report found for this date.</div>';
     h += "<h3 style='margin-top:16px'>Safe counts</h3>";
     h += safeCounts.map(safeCountKv).join("") || '<div class="hint">None.</div>';
-    h += eventsHistoryHtml(events);
+    h += exceptionsPanelHtml(reviewExceptions, reviewReviews, explanations, false);
     $(root, "reviewBody").innerHTML = h;
     return;
   }
 
-  const [nozzles, manager, cashier, deliveries, ownUse, credits, recoveries, deposits, expenses, otherIncome, cashDrops, safeCounts, pettyCash, flags, explanations] =
+  const [nozzles, manager, cashier, deliveries, ownUse, credits, recoveries, deposits, expenses, otherIncome, cashDrops, safeCounts, pettyCash, flags, events] =
     await Promise.all([
       listNozzleMeters(date).catch(() => []),
       fetchManagerDayEntry(date).catch(() => null),
@@ -227,7 +276,7 @@ async function openReview(root, date) {
       listSafeCounts(date).catch(() => []),
       pettyCashLedger.list(date).catch(() => []),
       fetchDayFlags(date).catch(() => []),
-      listFlagExplanations(date).catch(() => []),
+      listDayRecordEvents(date).catch(() => []),
     ]);
 
   let h = "<h3>Manager</h3>";
@@ -253,8 +302,10 @@ async function openReview(root, date) {
   if (rec?.returned_reason) h += `<div class="notice err">Previously returned: ${esc(rec.returned_reason)}</div>`;
   h += flagsReadonlyHtml(flags, explanations);
   h += eventsHistoryHtml(events);
+  h += exceptionsPanelHtml(reviewExceptions, reviewReviews, explanations, true);
 
   $(root, "reviewBody").innerHTML = h;
+  updateApproveEnabled(root, status);
 }
 
 function closeReview(root) {
@@ -269,6 +320,34 @@ async function onApprove(root) {
     await approveDayRecord(openDate);
     toast("Day approved.");
     closeReview(root);
+    refreshInbox(root);
+  } catch (err) {
+    toast("Couldn't approve: " + (err.message || ""));
+  }
+}
+
+// Phase 3: a tick is saved immediately (not batched until Approve) —
+// the server re-checks every exception at the moment of approval
+// regardless, so there is nothing to lose by persisting each tick as it
+// happens, and it means closing and reopening the review screen doesn't
+// lose progress.
+async function onToggleException(root, exceptionKey, checked) {
+  try {
+    if (checked) await reviewException(openDate, exceptionKey);
+    else await unreviewException(openDate, exceptionKey);
+    reviewReviews = await listExceptionReviews(openDate).catch(() => reviewReviews);
+    updateApproveEnabled(root, "CASHIER_SUBMITTED");
+  } catch (err) {
+    toast("Couldn't save: " + (err.message || ""));
+    openReview(root, openDate);
+  }
+}
+
+async function onApproveAllClean(root) {
+  if (!confirm("Approve every CASHIER_SUBMITTED day that has zero exceptions? Days with exceptions are never touched by this.")) return;
+  try {
+    const n = await approveAllCleanDays();
+    toast(`Approved ${n} clean day${n === 1 ? "" : "s"}.`);
     refreshInbox(root);
   } catch (err) {
     toast("Couldn't approve: " + (err.message || ""));

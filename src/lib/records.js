@@ -131,6 +131,43 @@ export async function saveFlagExplanation(date, role, flagCode, explanation) {
   if (error) throw error;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: the approval exceptions panel. fn_day_exceptions() is every
+// still-firing warning plus every recall/return/reopen event for the
+// date — the ONE list, read here for display and re-checked server-side
+// by approve_day_record() at the moment of approval (same discipline as
+// fn_day_flags()/transition_day_record() in Phase 2).
+// ---------------------------------------------------------------------------
+
+export async function fetchDayExceptions(date) {
+  const { data, error } = await supabase.rpc("fn_day_exceptions", { p_trading_date: date });
+  if (error) throw error;
+  return data;
+}
+
+export async function listExceptionReviews(date) {
+  const { data, error } = await supabase.from("day_exception_reviews").select("*").eq("trading_date", date);
+  if (error) throw error;
+  return data;
+}
+
+export async function reviewException(date, exceptionKey) {
+  const { error } = await supabase.rpc("review_exception", { p_trading_date: date, p_exception_key: exceptionKey });
+  if (error) throw error;
+}
+
+export async function unreviewException(date, exceptionKey) {
+  const { error } = await supabase.rpc("unreview_exception", { p_trading_date: date, p_exception_key: exceptionKey });
+  if (error) throw error;
+}
+
+// "Approve all clean days" (Phase 3) — returns how many were approved.
+export async function approveAllCleanDays() {
+  const { data, error } = await supabase.rpc("approve_all_clean_days");
+  if (error) throw error;
+  return data;
+}
+
 export async function saveManagerTextHash(date, hash) {
   const { error } = await supabase.from("day_records").update({ manager_text_hash: hash }).eq("trading_date", date);
   if (error) throw error;
