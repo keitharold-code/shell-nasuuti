@@ -10,6 +10,7 @@ import { num, has, ugx, lit, dmy, iso, addDays } from "../lib/format.js";
 import {
   fetchDashboardHeader, fetchDashboardDays,
   fetchStockStatus, fetchOrderTodaySuggestion, fetchProjectedStockSeries,
+  fetchCashDays, fetchWendiSummary, fetchDebtors, fetchKayungaBilling,
 } from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
 import { toast } from "../lib/toast.js";
@@ -27,6 +28,11 @@ let includeProvisional = false;
 let stockStatus = [];
 let orderSuggestion = [];
 let stockSeries = [];
+let cashDays = [];
+let wendiSummary = null;
+let unbankedToDate = 0;
+let debtors = [];
+let kayungaBilling = null;
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -247,6 +253,107 @@ function projectedSeriesHtml() {
   return h + "</tbody>";
 }
 
+function cashBankingHtml(from, to) {
+  const expectedMtd = sum(cashDays, (r) => r.cash_expected);
+  const countedMtd = sum(cashDays, (r) => r.cash_counted);
+  const overShortMtd = sum(cashDays, (r) => r.cash_over_short);
+
+  const sorted = [...cashDays].sort((a, b) => (a.trading_date < b.trading_date ? -1 : 1));
+  let cum = 0;
+  let prevBanked = null;
+  const dailyRows = sorted.map((r) => {
+    cum += num(r.cash_over_short);
+    const cardsAndMobile = num(r.pay_shell_card) + num(r.pay_visa) + num(r.pay_airtel) + num(r.pay_momo_mtn) + num(r.pay_absa) + num(r.pay_wendi);
+    const expectedBankable = num(r.total_sales) - cardsAndMobile - num(r.pay_credit);
+    const pctBanked = expectedBankable > 0 ? (num(r.banked) / expectedBankable) * 100 : null;
+    const flags = [];
+    if (num(r.banked) === 0) flags.push("No banking");
+    else if (pctBanked != null && pctBanked < 90) flags.push("Banked < 90%");
+    if (prevBanked != null && num(r.banked) > 0 && num(r.banked) === prevBanked) flags.push("Repeated amount");
+    prevBanked = num(r.banked);
+    return `<tr style="cursor:default${flags.length ? ";background:#fff3e0" : ""}">
+      <td>${dmy(r.trading_date)}${r.provisional ? " (prov.)" : ""}</td>
+      <td>${ugx(r.cash_expected)}</td><td>${ugx(r.cash_counted)}</td>
+      <td>${ugx(r.cash_over_short)}</td><td>${ugx(cum)}</td>
+      <td>${ugx(r.banked)}</td><td>${pctBanked != null ? pctBanked.toFixed(0) + "%" : "—"}</td>
+      <td>${flags.join(", ") || ""}</td>
+    </tr>`;
+  }).join("");
+
+  const channels = [
+    ["Shell Card", sum(cashDays, (r) => r.pay_shell_card)],
+    ["Visa", sum(cashDays, (r) => r.pay_visa)],
+    ["Airtel", sum(cashDays, (r) => r.pay_airtel)],
+    ["MTN MoMo", sum(cashDays, (r) => r.pay_momo_mtn)],
+    ["Absa", sum(cashDays, (r) => r.pay_absa)],
+    ["Wendi", sum(cashDays, (r) => r.pay_wendi)],
+    ["Credit", sum(cashDays, (r) => r.pay_credit)],
+    ["Cash (counted)", countedMtd],
+  ];
+  const mixTotal = channels.reduce((s, [, v]) => s + v, 0);
+  const mixRows = channels.map(([label, v]) => `<tr style="cursor:default"><td>${label}</td><td>${ugx(v)}</td><td>${pct(v, mixTotal).toFixed(1)}%</td></tr>`).join("");
+
+  const w = wendiSummary || {};
+  const wendiOverdue = w.is_overdue ? ` — overdue (>${settings?.wendi_settlement_days ?? 2}d)` : "";
+
+  return `
+    <h2>Cash &amp; banking <small>${dmy(from)} – ${dmy(to)}</small></h2>
+    <div class="kpis">
+      <div class="kpi"><span>Expected cash MTD</span><b class="num">${ugx(expectedMtd)}</b></div>
+      <div class="kpi"><span>Counted cash MTD</span><b class="num">${ugx(countedMtd)}</b></div>
+      <div class="kpi hero"><span>Cumulative over/short</span><b class="num">${ugx(overShortMtd)}</b></div>
+      <div class="kpi"><span>Unbanked to date</span><b class="num">${ugx(unbankedToDate)}</b></div>
+      <div class="kpi"><span>Wendi unsettled</span><b class="num">${ugx(w.unsettled_balance || 0)}</b><span>${w.oldest_unsettled_date ? "since " + dmy(w.oldest_unsettled_date) + wendiOverdue : "—"}</span></div>
+      <div class="kpi"><span>Wendi fees MTD</span><b class="num">${ugx(w.fees_in_range || 0)}</b></div>
+    </div>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Date</th><th>Expected</th><th>Counted</th><th>Over/short</th><th>Cumulative</th><th>Banked</th><th>% banked</th><th>Flags</th></tr></thead>
+      <tbody>${dailyRows || '<tr><td colspan="8" class="empty">No days in range.</td></tr>'}</tbody></table>
+    </div>
+    <h2 style="font-size:17px">Payment mix MTD</h2>
+    <div class="tscroll">
+      <table><thead><tr><th>Channel</th><th>Amount</th><th>%</th></tr></thead><tbody>${mixRows}</tbody></table>
+    </div>
+  `;
+}
+
+function debtorsHtml(toDate) {
+  const totalDebt = sum(debtors, (r) => r.closing_balance);
+  const mtdSales = sum(rows, (r) => r.total_sales);
+  const rowsHtml = debtors.map((d) => `
+    <tr style="cursor:default${d.is_over_limit ? ";background:#ffe5e5" : ""}">
+      <td>${d.customer_name}${d.is_over_limit ? ' <b style="color:var(--signal)">Over limit</b>' : ""}</td>
+      <td>${ugx(d.opening_balance)}</td><td>${ugx(d.draws)}</td><td>${ugx(d.recoveries)}</td>
+      <td>${ugx(d.closing_balance)}</td><td>${d.credit_limit != null ? ugx(d.credit_limit) : "—"}</td>
+      <td>${d.pct_of_limit != null ? Number(d.pct_of_limit).toFixed(0) + "%" : "—"}</td>
+      <td>${d.oldest_unpaid_draw_date ? dmy(d.oldest_unpaid_draw_date) : "—"}</td>
+      <td>${d.days_outstanding ?? "—"}</td>
+    </tr>
+  `).join("");
+
+  const k = kayungaBilling;
+  const kayungaBlock = k ? `
+    <div class="kpis">
+      <div class="kpi"><span>Kayunga billing week</span><b class="num">${dmy(k.billing_week_start)} – ${dmy(k.billing_week_end)}</b></div>
+      <div class="kpi"><span>Draws this week / due Friday</span><b class="num">${ugx(k.draws_this_week)}</b></div>
+      <div class="kpi"><span>Last Friday (${dmy(k.last_friday)}) paid?</span><b class="num">${k.last_friday_paid ? "Yes" : "No"}</b></div>
+    </div>
+  ` : "";
+
+  return `
+    <h2>Debtors &amp; credit <small>as of ${dmy(toDate)}</small></h2>
+    ${kayungaBlock}
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Customer</th><th>Opening</th><th>Draws</th><th>Recoveries</th><th>Closing</th><th>Limit</th><th>% of limit</th><th>Oldest unpaid</th><th>Days out</th></tr></thead>
+      <tbody>${rowsHtml || '<tr><td colspan="9" class="empty">No debtors.</td></tr>'}</tbody></table>
+    </div>
+    <div class="kpis">
+      <div class="kpi hero"><span>Total debtors</span><b class="num">${ugx(totalDebt)}</b></div>
+      <div class="kpi"><span>As % of MTD sales</span><b class="num">${pct(totalDebt, mtdSales).toFixed(1)}%</b></div>
+    </div>
+  `;
+}
+
 function build(root) {
   const today = iso(new Date());
   root.innerHTML = `
@@ -274,6 +381,9 @@ function build(root) {
       <h2 style="font-size:17px;margin-top:18px">7-day projected stock</h2>
       <div class="tscroll"><table id="dbStockSeries"></table></div>
     </section>
+
+    <section class="block" id="dbCashBanking"></section>
+    <section class="block" id="dbDebtors"></section>
   `;
 
   $(root, "db-from").value = monthStart(today);
@@ -291,17 +401,31 @@ async function loadAll(root) {
   const to = $(root, "db-to").value;
   if (!from || !to) return;
   try {
-    [header, rows, settings, stockStatus, orderSuggestion, stockSeries] = await Promise.all([
+    [header, rows, settings, stockStatus, orderSuggestion, stockSeries, cashDays, wendiSummary, debtors, kayungaBilling] = await Promise.all([
       fetchDashboardHeader(),
       fetchDashboardDays(from, to, includeProvisional),
       settings || fetchRecordsSettings(),
       fetchStockStatus(),
       fetchOrderTodaySuggestion(),
       fetchProjectedStockSeries(),
+      fetchCashDays(from, to, includeProvisional),
+      fetchWendiSummary(from, to),
+      fetchDebtors(from, to, includeProvisional),
+      fetchKayungaBilling(),
     ]);
   } catch (err) {
     toast("Couldn't load the dashboard: " + (err.message || ""));
     return;
+  }
+  try {
+    const unbankedFrom = settings?.records_go_live_date || "2020-01-01";
+    const fullHistory = unbankedFrom < to ? await fetchCashDays(unbankedFrom, to, includeProvisional) : cashDays;
+    unbankedToDate = sum(fullHistory, (r) => {
+      const cardsAndMobile = num(r.pay_shell_card) + num(r.pay_visa) + num(r.pay_airtel) + num(r.pay_momo_mtn) + num(r.pay_absa) + num(r.pay_wendi);
+      return num(r.total_sales) - cardsAndMobile - num(r.pay_credit) - num(r.banked);
+    });
+  } catch (err) {
+    toast("Couldn't compute unbanked-to-date: " + (err.message || ""));
   }
   $(root, "dbHeader").innerHTML = headerHtml();
   $(root, "dbPerformance").innerHTML = performanceHtml(from, to);
@@ -309,6 +433,8 @@ async function loadAll(root) {
   $(root, "dbOrderSuggestion").innerHTML = orderSuggestionHtml();
   $(root, "dbStockStatus").innerHTML = stockStatusHtml();
   $(root, "dbStockSeries").innerHTML = projectedSeriesHtml();
+  $(root, "dbCashBanking").innerHTML = cashBankingHtml(from, to);
+  $(root, "dbDebtors").innerHTML = debtorsHtml(to);
 }
 
 export function renderDashboard(root) {

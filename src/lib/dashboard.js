@@ -56,3 +56,35 @@ export async function addFuelMoneyEntry(amount) {
   const { error } = await supabase.from("fuel_money_entries").insert({ amount });
   if (error) throw error;
 }
+
+// ---------------------------------------------------------------------------
+// 5.5 — cash and banking, 5.6 — debtors and credit
+// ---------------------------------------------------------------------------
+
+export async function fetchCashDays(from, to, includeProvisional) {
+  const { data, error } = await supabase.rpc("fn_cash_days", {
+    p_from: from, p_to: to, p_include_provisional: !!includeProvisional,
+  });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchWendiSummary(from, to) {
+  const { data, error } = await supabase.rpc("fn_wendi_summary", { p_from: from, p_to: to });
+  if (error) throw error;
+  return Array.isArray(data) ? data[0] : data;
+}
+
+export async function fetchDebtors(from, to, includeProvisional) {
+  const { data, error } = await supabase.rpc("fn_debtors", {
+    p_from: from, p_to: to, p_include_provisional: !!includeProvisional,
+  });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchKayungaBilling() {
+  const { data, error } = await supabase.rpc("fn_kayunga_billing");
+  if (error) throw error;
+  return Array.isArray(data) ? data[0] : data;
+}
