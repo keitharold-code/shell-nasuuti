@@ -5,14 +5,16 @@
 // lib/dashboard.js's header note on why that's the one calculation
 // module this screen reads, same as the GP report.
 
-import { PRODUCTS } from "../lib/calc.js";
+import { PRODUCTS, nonFuelMarginFor } from "../lib/calc.js";
 import { num, has, ugx, lit, dmy, iso, addDays } from "../lib/format.js";
 import {
   fetchDashboardHeader, fetchDashboardDays,
   fetchStockStatus, fetchOrderTodaySuggestion, fetchProjectedStockSeries,
   fetchCashDays, fetchWendiSummary, fetchDebtors, fetchKayungaBilling,
+  fetchStockVarianceSummary, fetchDeliveryShortfallClaims, fetchTopLossDays,
 } from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
+import { getState } from "../lib/store.js";
 import { toast } from "../lib/toast.js";
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
@@ -33,6 +35,9 @@ let wendiSummary = null;
 let unbankedToDate = 0;
 let debtors = [];
 let kayungaBilling = null;
+let stockVariance = [];
+let deliveryShortfalls = [];
+let topLossDays = [];
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -354,6 +359,75 @@ function debtorsHtml(toDate) {
   `;
 }
 
+function stockVarianceHtml(from, to) {
+  const summaryRows = PRODUCTS.map(({ k, label }) => {
+    const s = stockVariance.find((v) => v.product === k) || {};
+    return `<tr style="cursor:default">
+      <td>${label}</td>
+      <td>${lit(s.delivery_days_variance_l || 0)} L (${ugx(s.delivery_days_variance_cost || 0)})</td>
+      <td>${lit(s.non_delivery_days_variance_l || 0)} L (${ugx(s.non_delivery_days_variance_cost || 0)})</td>
+      <td>${s.cum_since_delivery_l != null ? lit(s.cum_since_delivery_l) + " L (" + Number(s.cum_since_delivery_pct || 0).toFixed(1) + "%)" : "—"}</td>
+      <td>${s.cum_since_date ? dmy(s.cum_since_date) + ", " + (s.cum_days ?? 0) + "d" : "—"}</td>
+    </tr>`;
+  }).join("");
+
+  const claimsTotal = sum(deliveryShortfalls, (c) => c.shortfall_at_cost);
+  const claimsRows = deliveryShortfalls.map((c) => `
+    <tr style="cursor:default">
+      <td>${dmy(c.trading_date)}</td><td>${PRODUCT_LABEL[c.product] || c.product}</td><td>${c.truck_reg || ""}</td>
+      <td>${lit(c.invoiced_litres)} L</td><td>${lit(c.shortfall_litres)} L (${Number(c.shortfall_pct).toFixed(1)}%)</td>
+      <td>${ugx(c.shortfall_at_cost)}</td>
+    </tr>
+  `).join("");
+
+  const topRows = topLossDays.map((d) => `<tr style="cursor:default"><td>${dmy(d.trading_date)}</td><td>${ugx(d.loss_at_cost)}</td></tr>`).join("");
+
+  return `
+    <h2>Stock variance &amp; leakage <small>${dmy(from)} – ${dmy(to)}, approved days only</small></h2>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Product</th><th>Delivery-day variance</th><th>Non-delivery-day variance</th><th>Cumulative since last delivery</th><th>Since / days</th></tr></thead>
+      <tbody>${summaryRows}</tbody></table>
+    </div>
+    <h2 style="font-size:17px">Delivery shortfall claims <small>&gt; ${settings?.delivery_variance_pct ?? 0.5}% — a claim list for Vivo</small></h2>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Date</th><th>Product</th><th>Truck</th><th>Invoiced</th><th>Shortfall</th><th>At cost</th></tr></thead>
+      <tbody>${claimsRows || '<tr><td colspan="6" class="empty">No deliveries over the threshold.</td></tr>'}</tbody></table>
+    </div>
+    <div class="kpi hero" style="margin-bottom:14px"><span>Total claim value</span><b class="num">${ugx(claimsTotal)}</b></div>
+    <h2 style="font-size:17px">Top 5 days by loss at cost</h2>
+    <div class="tscroll">
+      <table><thead><tr><th>Date</th><th>Loss at cost</th></tr></thead>
+      <tbody>${topRows || '<tr><td colspan="2" class="empty">No days in range.</td></tr>'}</tbody></table>
+    </div>
+  `;
+}
+
+function nonFuelHtml() {
+  const CATS = [["shop", "Shop"], ["lpg", "LPG"], ["lubes", "Lubes"], ["filters", "Filters"]];
+  const globalSettings = getState().settings || {};
+  const catRows = CATS.map(([key, label]) => {
+    let sales = 0, gp = 0, restock = 0;
+    rows.forEach((r) => {
+      const s = num(r[key + "_sales"]);
+      const m = nonFuelMarginFor(globalSettings, r.trading_date);
+      const pctM = num(m?.[key]) || 0;
+      sales += s;
+      gp += s * pctM / 100;
+      restock += s * (1 - pctM / 100);
+    });
+    return { label, sales, gp, restock };
+  });
+  const rowsHtml = catRows.map((c) => `<tr style="cursor:default"><td>${c.label}</td><td>${ugx(c.sales)}</td><td>${ugx(c.gp)}</td><td>${ugx(c.restock)}</td></tr>`).join("");
+  return `
+    <h2>Non-fuel</h2>
+    <div class="tscroll">
+      <table><thead><tr><th>Category</th><th>Sales MTD</th><th>GP MTD</th><th>Restock pool MTD</th></tr></thead>
+      <tbody>${rowsHtml}</tbody></table>
+    </div>
+    <p class="hint">Restock pool = sales × (1 − margin) — the money to set aside to rebuy stock for that category, using each day's own margin in force.</p>
+  `;
+}
+
 function build(root) {
   const today = iso(new Date());
   root.innerHTML = `
@@ -384,6 +458,8 @@ function build(root) {
 
     <section class="block" id="dbCashBanking"></section>
     <section class="block" id="dbDebtors"></section>
+    <section class="block" id="dbStockVariance"></section>
+    <section class="block" id="dbNonFuel"></section>
   `;
 
   $(root, "db-from").value = monthStart(today);
@@ -401,7 +477,7 @@ async function loadAll(root) {
   const to = $(root, "db-to").value;
   if (!from || !to) return;
   try {
-    [header, rows, settings, stockStatus, orderSuggestion, stockSeries, cashDays, wendiSummary, debtors, kayungaBilling] = await Promise.all([
+    [header, rows, settings, stockStatus, orderSuggestion, stockSeries, cashDays, wendiSummary, debtors, kayungaBilling, stockVariance, deliveryShortfalls, topLossDays] = await Promise.all([
       fetchDashboardHeader(),
       fetchDashboardDays(from, to, includeProvisional),
       settings || fetchRecordsSettings(),
@@ -412,6 +488,9 @@ async function loadAll(root) {
       fetchWendiSummary(from, to),
       fetchDebtors(from, to, includeProvisional),
       fetchKayungaBilling(),
+      fetchStockVarianceSummary(from, to),
+      fetchDeliveryShortfallClaims(from, to),
+      fetchTopLossDays(from, to, 5),
     ]);
   } catch (err) {
     toast("Couldn't load the dashboard: " + (err.message || ""));
@@ -435,6 +514,8 @@ async function loadAll(root) {
   $(root, "dbStockSeries").innerHTML = projectedSeriesHtml();
   $(root, "dbCashBanking").innerHTML = cashBankingHtml(from, to);
   $(root, "dbDebtors").innerHTML = debtorsHtml(to);
+  $(root, "dbStockVariance").innerHTML = stockVarianceHtml(from, to);
+  $(root, "dbNonFuel").innerHTML = nonFuelHtml();
 }
 
 export function renderDashboard(root) {

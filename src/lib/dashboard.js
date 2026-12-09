@@ -88,3 +88,25 @@ export async function fetchKayungaBilling() {
   if (error) throw error;
   return Array.isArray(data) ? data[0] : data;
 }
+
+// ---------------------------------------------------------------------------
+// 5.7 — stock variance and leakage
+// ---------------------------------------------------------------------------
+
+export async function fetchStockVarianceSummary(from, to) {
+  const { data, error } = await supabase.rpc("fn_stock_variance_summary", { p_from: from, p_to: to });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchDeliveryShortfallClaims(from, to) {
+  const { data, error } = await supabase.rpc("fn_delivery_shortfall_claims", { p_from: from, p_to: to });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchTopLossDays(from, to, limit = 5) {
+  const { data, error } = await supabase.rpc("fn_top_loss_days", { p_from: from, p_to: to, p_limit: limit });
+  if (error) throw error;
+  return data ?? [];
+}
