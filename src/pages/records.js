@@ -9,7 +9,7 @@ import { dmy, ugx, lit, esc } from "../lib/format.js";
 import { fetchDayReport } from "../lib/data.js";
 import {
   listDayRecords, fetchDayRecord, approveDayRecord, returnDayRecord, returnDayRecordToCashier,
-  listDayRecordEvents, unlockSafeCount,
+  listDayRecordEvents, unlockSafeCount, fetchDayFlags, listFlagExplanations,
   listNozzleMeters, fetchManagerDayEntry, fetchCashierDayEntry,
   draftDeliveries, draftOtherOwnUse, listDraftCreditPrepaidDraws,
   listDraftRecoveries, listDraftPrepaidDeposits, listDraftExpenses, draftOtherIncome,
@@ -130,6 +130,23 @@ function eventsHistoryHtml(events) {
   return h;
 }
 
+// Read-only for now — Phase 2 computes the flags and the explanations
+// behind them; Phase 3's "tick every exception before Approve is
+// enabled" panel is its own, separate piece of work, not built here.
+function flagsReadonlyHtml(flags, explanations) {
+  if (!flags.length) return "";
+  let h = "<h3 style='margin-top:16px'>Flags</h3>";
+  flags.forEach((f) => {
+    if (f.severity === "error") {
+      h += `<div class="notice err">[${f.role}] ${esc(f.message)}</div>`;
+    } else {
+      const ex = explanations.find((e) => e.role === f.role && e.flag_code === f.code);
+      h += `<div class="notice warn">[${f.role}] ${esc(f.message)}${ex ? ` — <i>${esc(ex.explanation)}</i>` : " (not yet explained)"}</div>`;
+    }
+  });
+  return h;
+}
+
 // Status → which of the two return/reopen buttons make sense, and their
 // wording. "Return to Manager" and "Reopen (Manager)" are the SAME DB
 // transition (RETURNED, → status OPEN) — the only difference is whether
@@ -194,7 +211,7 @@ async function openReview(root, date) {
     return;
   }
 
-  const [nozzles, manager, cashier, deliveries, ownUse, credits, recoveries, deposits, expenses, otherIncome, cashDrops, safeCounts, pettyCash] =
+  const [nozzles, manager, cashier, deliveries, ownUse, credits, recoveries, deposits, expenses, otherIncome, cashDrops, safeCounts, pettyCash, flags, explanations] =
     await Promise.all([
       listNozzleMeters(date).catch(() => []),
       fetchManagerDayEntry(date).catch(() => null),
@@ -209,6 +226,8 @@ async function openReview(root, date) {
       draftForecourtCashDrops.list(date).catch(() => []),
       listSafeCounts(date).catch(() => []),
       pettyCashLedger.list(date).catch(() => []),
+      fetchDayFlags(date).catch(() => []),
+      listFlagExplanations(date).catch(() => []),
     ]);
 
   let h = "<h3>Manager</h3>";
@@ -232,6 +251,7 @@ async function openReview(root, date) {
   h += kv("Petty cash", pettyCash.length ? pettyCash.map((p) => `${p.event_type} ${ugx(p.amount)}`).join(", ") : "None");
   h += kv("Banking", `${ugx(cashier?.bank_centenary || 0)} — slip ${cashier?.banking_slip_no || "none"}`);
   if (rec?.returned_reason) h += `<div class="notice err">Previously returned: ${esc(rec.returned_reason)}</div>`;
+  h += flagsReadonlyHtml(flags, explanations);
   h += eventsHistoryHtml(events);
 
   $(root, "reviewBody").innerHTML = h;

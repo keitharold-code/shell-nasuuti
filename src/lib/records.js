@@ -104,6 +104,33 @@ export async function listMyOpenDayRecordEvents() {
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2 (2.2/2.3): the flag list. fn_day_flags() is the ONE place
+// blocking errors and warnings are computed — the review screen calls it
+// for display, transition_day_record() calls it again (server-side,
+// never trusting the client) at the moment of submit. Same function,
+// same answer, every time (ground rule 4).
+// ---------------------------------------------------------------------------
+
+export async function fetchDayFlags(date) {
+  const { data, error } = await supabase.rpc("fn_day_flags", { p_trading_date: date });
+  if (error) throw error;
+  return data;
+}
+
+export async function listFlagExplanations(date) {
+  const { data, error } = await supabase.from("day_flag_explanations").select("*").eq("trading_date", date);
+  if (error) throw error;
+  return data;
+}
+
+export async function saveFlagExplanation(date, role, flagCode, explanation) {
+  const { error } = await supabase
+    .from("day_flag_explanations")
+    .upsert({ trading_date: date, role, flag_code: flagCode, explanation }, { onConflict: "trading_date,role,flag_code" });
+  if (error) throw error;
+}
+
 export async function saveManagerTextHash(date, hash) {
   const { error } = await supabase.from("day_records").update({ manager_text_hash: hash }).eq("trading_date", date);
   if (error) throw error;

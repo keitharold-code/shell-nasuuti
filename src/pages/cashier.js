@@ -7,6 +7,7 @@ import { listCustomers } from "../lib/data.js";
 import {
   fetchDayRecord, submitCashierPart, saveCashierTextHash,
   recallCashierSubmission, listDayRecordEvents,
+  fetchDayFlags, listFlagExplanations, saveFlagExplanation,
   listNozzleMeters, fetchManagerDayEntry, fetchManagerPrices,
   fetchCashierDayEntry, saveCashierDayEntry,
   listSafeCounts, saveSafeCount, lockSafeCount,
@@ -34,6 +35,8 @@ let customers = [];
 let previewInputs = null; // { prices, grossByProduct, manager, creditSum, otherIncomeSum }
 let myEvents = []; // day_record_events targeted at 'cashier' for currentDate
 let reviewOpen = false;
+let reviewFlags = [];
+let reviewExplanations = [];
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -77,6 +80,10 @@ function build(root) {
         <label class="f">Night shift — witness<input type="text" id="safe-night-witness"></label>
         <label class="f">Night shift<button class="btn" id="lockNightBtn">Lock count</button></label>
       </div>
+      <label class="f" style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-direction:row">
+        <input type="checkbox" id="noNightShift" style="width:auto">
+        No night shift today
+      </label>
       <button class="btn primary" id="saveSafeBtn">Save safe count</button>
       <p class="hint" id="safeLockHint"></p>
     </section>
@@ -140,7 +147,7 @@ function build(root) {
       <div class="tscroll" style="margin-bottom:10px"><table id="pettyCashTable"></table></div>
       <div class="admin-grid" id="pettyCashForm">
         <label class="f">Event
-          <select id="pc-type"><option value="opening">Opening</option><option value="topup">Top-up</option><option value="spend">Spend</option><option value="closing">Closing</option></select>
+          <select id="pc-type"><option value="topup">Top-up</option><option value="spend">Spend</option><option value="closing">Closing</option></select>
         </label>
         <label class="f">Amount<input type="number" step="any" min="0" inputmode="decimal" id="pc-amount"></label>
         <label class="f">Note<input type="text" id="pc-note"></label>
@@ -371,6 +378,7 @@ function fillForm(root) {
   $(root, "lockNightBtn").disabled = !isEditable() || !night || Boolean(night?.locked_at);
   if (day?.locked_at) { $(root, "safe-day-amount").disabled = true; $(root, "safe-day-witness").disabled = true; }
   if (night?.locked_at) { $(root, "safe-night-amount").disabled = true; $(root, "safe-night-witness").disabled = true; }
+  $(root, "noNightShift").checked = Boolean(cashierEntry?.no_night_shift);
 
   $(root, "pay-shell").value = cashierEntry && has(cashierEntry.pay_shell_card) ? cashierEntry.pay_shell_card : "";
   $(root, "pay-visa").value = cashierEntry && has(cashierEntry.pay_visa) ? cashierEntry.pay_visa : "";
@@ -474,6 +482,11 @@ async function onSaveSafeCounts(root) {
       if (!nightWitness) { toast("Enter the night-shift witness name."); return; }
       await saveSafeCount({ trading_date: currentDate, shift: "night", counted_amount: num(nightAmount), witness_name: nightWitness });
     }
+    // 2.2's safe-count blocking check excuses a missing night count only
+    // when this is explicitly ticked — saved alongside the counts
+    // themselves since that's where the tick lives.
+    await saveCashierDayEntry(currentDate, { no_night_shift: $(root, "noNightShift").checked });
+    cashierEntry = await fetchCashierDayEntry(currentDate);
     safeCounts = await listSafeCounts(currentDate);
     fillForm(root);
     renderPreview(root);
@@ -690,17 +703,49 @@ function reviewBodyHtml(root) {
 
   h += `<h3 style="margin-top:14px">Expected cash</h3>`;
   h += root ? $(root, "previewReadout").innerHTML : "";
-  h += `<div class="notice" style="margin-top:14px">Flag list (blocking checks / warnings) arrives in Phase 2.</div>`;
+
+  h += flagListHtml(reviewFlags, reviewExplanations);
   return h;
 }
 
-function openReview(root) {
+// See manager.js's own copy — same shape, same reasoning (tick +
+// one-line explanation per warning, pre-filled from any already saved).
+function flagListHtml(flags, explanations) {
+  const mine = flags.filter((f) => f.role === "cashier");
+  const errors = mine.filter((f) => f.severity === "error");
+  const warnings = mine.filter((f) => f.severity === "warning");
+  let h = `<h3 style="margin-top:14px">Flags</h3>`;
+  if (!errors.length && !warnings.length) {
+    h += '<div class="hint">No flags for this day.</div>';
+    return h;
+  }
+  errors.forEach((f) => {
+    h += `<div class="notice err">${esc(f.message)}</div>`;
+  });
+  warnings.forEach((f) => {
+    const existing = explanations.find((e) => e.role === "cashier" && e.flag_code === f.code);
+    h += `<div class="notice warn">
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" class="flag-ack" data-code="${esc(f.code)}" style="width:auto" ${existing ? "checked" : ""}> ${esc(f.message)}</label>
+      <input type="text" class="flag-explain" data-code="${esc(f.code)}" placeholder="One-line explanation (required to submit)" value="${esc(existing?.explanation || "")}" style="margin-top:6px;width:100%">
+    </div>`;
+  });
+  return h;
+}
+
+async function openReview(root) {
   if (!isEditable()) return;
   reviewOpen = true;
   $(root, "reviewDateLabel").textContent = dmy(currentDate);
-  $(root, "reviewBody").innerHTML = reviewBodyHtml(root);
+  $(root, "reviewBody").innerHTML = '<div class="hint">Loading…</div>';
   $(root, "reviewPanel").classList.remove("hidden");
   $(root, "reviewPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  const [flags, explanations] = await Promise.all([
+    fetchDayFlags(currentDate).catch(() => []),
+    listFlagExplanations(currentDate).catch(() => []),
+  ]);
+  reviewFlags = flags;
+  reviewExplanations = explanations;
+  $(root, "reviewBody").innerHTML = reviewBodyHtml(root);
 }
 
 function closeReview(root) {
@@ -720,7 +765,30 @@ async function onRecall(root) {
   }
 }
 
+// See manager.js's own copy for why this is a courtesy, not the
+// enforcement — transition_day_record() re-checks both server-side.
+async function saveFlagAcknowledgementsAndCheck(root) {
+  const errors = reviewFlags.filter((f) => f.role === "cashier" && f.severity === "error");
+  if (errors.length) {
+    toast("Fix the blocking error(s) listed under Flags before submitting.");
+    return false;
+  }
+  const warnings = reviewFlags.filter((f) => f.role === "cashier" && f.severity === "warning");
+  for (const f of warnings) {
+    const box = root.querySelector(`.flag-ack[data-code="${f.code}"]`);
+    const input = root.querySelector(`.flag-explain[data-code="${f.code}"]`);
+    const explanation = input?.value.trim() || "";
+    if (!box?.checked || !explanation) {
+      toast(`Tick and explain the warning: ${f.message}`);
+      return false;
+    }
+    await saveFlagExplanation(currentDate, "cashier", f.code, explanation);
+  }
+  return true;
+}
+
 async function onSubmit(root) {
+  if (reviewOpen && !(await saveFlagAcknowledgementsAndCheck(root))) return;
   if (!cashierEntry?.banking_slip_no) {
     if (!confirm("No banking slip number entered yet. Submit anyway?")) return;
   }

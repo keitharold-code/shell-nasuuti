@@ -9,6 +9,7 @@ import {
   NOZZLES, nozzleProduct,
   fetchDayRecord, startDayRecord, submitManagerPart, saveManagerTextHash,
   recallManagerSubmission, listDayRecordEvents, listMyOpenDayRecordEvents,
+  fetchDayFlags, listFlagExplanations, saveFlagExplanation,
   listNozzleMeters, saveNozzleMeter,
   fetchManagerDayEntry, saveManagerDayEntry,
   draftDeliveries, draftOtherOwnUse,
@@ -33,6 +34,8 @@ let customers = [];
 let prices = null;
 let myEvents = []; // day_record_events targeted at 'manager' for currentDate, unresolved or not
 let reviewOpen = false;
+let reviewFlags = []; // fn_day_flags() result for currentDate, fetched when the review panel opens
+let reviewExplanations = []; // day_flag_explanations for currentDate
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -229,10 +232,19 @@ async function loadCustomers(root) {
 }
 
 function nozzleTableHtml() {
+  // 2.1a: a locked opening is carried forward from yesterday's closing
+  // (or a logged meter reset) and stays read-only unless this day has
+  // been through a return/reopen cycle — mirrors the server-side trigger
+  // exactly (enforce_nozzle_opening_lock reads the same returned_at),
+  // so the field never shows editable when a save would just be
+  // rejected. data-locked, not just disabled, so applyEditableState's
+  // blanket re-enable on every reload skips it rather than fighting it.
+  const canOverride = Boolean(dayRecord?.returned_at);
   let h = "<thead><tr><th>Nozzle</th><th>Opening</th><th>Closing</th></tr></thead><tbody>";
   NOZZLES.forEach((id) => {
     const row = nozzles.find((n) => n.nozzle_id === id) || {};
-    h += `<tr><td>${id}</td><td><input type="number" step="any" min="0" inputmode="decimal" id="noz-open-${id}" value="${has(row.opening) ? row.opening : ""}"></td><td><input type="number" step="any" min="0" inputmode="decimal" id="noz-close-${id}" value="${has(row.closing) ? row.closing : ""}"></td></tr>`;
+    const lock = row.opening_locked && !canOverride;
+    h += `<tr><td>${id}</td><td><input type="number" step="any" min="0" inputmode="decimal" id="noz-open-${id}" value="${has(row.opening) ? row.opening : ""}"${lock ? ' disabled data-locked="true" title="Carried forward from yesterday\'s closing — ask a director to reopen the day to change it"' : ""}></td><td><input type="number" step="any" min="0" inputmode="decimal" id="noz-close-${id}" value="${has(row.closing) ? row.closing : ""}"></td></tr>`;
   });
   return h + "</tbody>";
 }
@@ -284,7 +296,10 @@ function applyEditableState(root) {
     // "date" always stays pickable; "recallBtn" has its own rule (enabled
     // exactly when NOT editable, the opposite of everything else here),
     // set by renderStatus() — leave it alone rather than stomp on it.
-    if (el.id === "date" || el.id === "recallBtn") return;
+    // data-locked (a carried-forward nozzle opening) has its own rule
+    // too, set by nozzleTableHtml() at render time — re-enabling it here
+    // whenever the day is editable would undo 2.1a's whole point.
+    if (el.id === "date" || el.id === "recallBtn" || el.dataset.locked === "true") return;
     el.disabled = !editable;
   });
   const submitBtn = $(root, "submitBtn");
@@ -471,7 +486,35 @@ function reviewBodyHtml() {
   h += `<h3 style="margin-top:14px">H · Remarks</h3>`;
   h += `<div class="hint">${esc(managerEntry?.remarks || "None")}</div>`;
 
-  h += `<div class="notice" style="margin-top:14px">Forecourt sales value and stock variance are calculated by the server once approved — this screen shows what was entered, not the computed figures. Flag list (blocking checks / warnings) arrives in Phase 2.</div>`;
+  h += `<div class="notice" style="margin-top:14px">Forecourt sales value and the full cumulative stock variance are calculated by the server once approved — this screen shows what was entered, not those computed figures. The one-day stock-variance warning below is a quick same-day proxy, not that figure.</div>`;
+
+  h += flagListHtml(reviewFlags, reviewExplanations);
+  return h;
+}
+
+// Phase 2 (2.2/2.3): blocking errors can't be worked around here — they
+// just say what to go fix. Warnings need a tick plus a one-line
+// explanation, pre-filled from any already saved for this date/flag so
+// re-opening the review screen doesn't lose what was typed.
+function flagListHtml(flags, explanations) {
+  const mine = flags.filter((f) => f.role === "manager");
+  const errors = mine.filter((f) => f.severity === "error");
+  const warnings = mine.filter((f) => f.severity === "warning");
+  let h = `<h3 style="margin-top:14px">Flags</h3>`;
+  if (!errors.length && !warnings.length) {
+    h += '<div class="hint">No flags for this day.</div>';
+    return h;
+  }
+  errors.forEach((f) => {
+    h += `<div class="notice err">${esc(f.message)}</div>`;
+  });
+  warnings.forEach((f) => {
+    const existing = explanations.find((e) => e.role === "manager" && e.flag_code === f.code);
+    h += `<div class="notice warn">
+      <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" class="flag-ack" data-code="${esc(f.code)}" style="width:auto" ${existing ? "checked" : ""}> ${esc(f.message)}</label>
+      <input type="text" class="flag-explain" data-code="${esc(f.code)}" placeholder="One-line explanation (required to submit)" value="${esc(existing?.explanation || "")}" style="margin-top:6px;width:100%">
+    </div>`;
+  });
   return h;
 }
 
@@ -479,13 +522,20 @@ function kv(label, val) {
   return `<div class="kv"><span>${label}</span><b class="num">${val}</b></div>`;
 }
 
-function openReview(root) {
+async function openReview(root) {
   if (!isEditable()) return;
   reviewOpen = true;
   $(root, "reviewDateLabel").textContent = dmy(currentDate);
-  $(root, "reviewBody").innerHTML = reviewBodyHtml();
+  $(root, "reviewBody").innerHTML = '<div class="hint">Loading…</div>';
   $(root, "reviewPanel").classList.remove("hidden");
   $(root, "reviewPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  const [flags, explanations] = await Promise.all([
+    fetchDayFlags(currentDate).catch(() => []),
+    listFlagExplanations(currentDate).catch(() => []),
+  ]);
+  reviewFlags = flags;
+  reviewExplanations = explanations;
+  $(root, "reviewBody").innerHTML = reviewBodyHtml();
 }
 
 function closeReview(root) {
@@ -505,7 +555,34 @@ async function onRecall(root) {
   }
 }
 
+// Client-side pre-check before even trying the submit RPC — friendlier
+// than waiting for the server's exception, but NOT the enforcement: the
+// server re-runs fn_day_flags() and re-checks day_flag_explanations
+// itself inside transition_day_record(), so a client that skipped this
+// (or lied about it) still can't submit past a real blocking error or
+// an unexplained warning.
+async function saveFlagAcknowledgementsAndCheck(root) {
+  const errors = reviewFlags.filter((f) => f.role === "manager" && f.severity === "error");
+  if (errors.length) {
+    toast("Fix the blocking error(s) listed under Flags before submitting.");
+    return false;
+  }
+  const warnings = reviewFlags.filter((f) => f.role === "manager" && f.severity === "warning");
+  for (const f of warnings) {
+    const box = root.querySelector(`.flag-ack[data-code="${f.code}"]`);
+    const input = root.querySelector(`.flag-explain[data-code="${f.code}"]`);
+    const explanation = input?.value.trim() || "";
+    if (!box?.checked || !explanation) {
+      toast(`Tick and explain the warning: ${f.message}`);
+      return false;
+    }
+    await saveFlagExplanation(currentDate, "manager", f.code, explanation);
+  }
+  return true;
+}
+
 async function onSubmit(root) {
+  if (reviewOpen && !(await saveFlagAcknowledgementsAndCheck(root))) return;
   await onSaveDraft(root);
   const [n, m, dv, ou, cr, drops] = await Promise.all([
     listNozzleMeters(currentDate),
