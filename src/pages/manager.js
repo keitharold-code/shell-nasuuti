@@ -125,6 +125,7 @@ function build(root) {
         <label class="f">Shop<input type="number" step="any" min="0" inputmode="decimal" id="shop"></label>
         <label class="f">LPG<input type="number" step="any" min="0" inputmode="decimal" id="lpg"></label>
         <label class="f">Lubes<input type="number" step="any" min="0" inputmode="decimal" id="lubes"></label>
+        <label class="f">Filters<input type="number" step="any" min="0" inputmode="decimal" id="filters"></label>
       </div>
       <h3 style="margin:14px 0 6px">Stock purchases from takings</h3>
       <div class="tscroll" style="margin-bottom:10px"><table id="stockPurchaseTable"></table></div>
@@ -371,6 +372,7 @@ function fillForm(root) {
   $(root, "shop").value = managerEntry && has(managerEntry.shop_sales) ? managerEntry.shop_sales : "";
   $(root, "lpg").value = managerEntry && has(managerEntry.lpg_sales) ? managerEntry.lpg_sales : "";
   $(root, "lubes").value = managerEntry && has(managerEntry.lubes_sales) ? managerEntry.lubes_sales : "";
+  $(root, "filters").value = managerEntry && has(managerEntry.filters_sales) ? managerEntry.filters_sales : "";
   $(root, "remarks").value = (managerEntry && managerEntry.remarks) || "";
   const dayDrop = cashDrops.find((c) => c.shift === "day");
   const nightDrop = cashDrops.find((c) => c.shift === "night");
@@ -423,6 +425,7 @@ async function onSaveDraft(root) {
   patch.shop_sales = numOrNull($(root, "shop").value);
   patch.lpg_sales = numOrNull($(root, "lpg").value);
   patch.lubes_sales = numOrNull($(root, "lubes").value);
+  patch.filters_sales = numOrNull($(root, "filters").value);
   patch.remarks = $(root, "remarks").value.trim() || null;
 
   try {
@@ -471,7 +474,7 @@ function reviewBodyHtml() {
     : '<div class="hint">None.</div>';
 
   h += `<h3 style="margin-top:14px">F · Own-use, shop/LPG/lubes, stock purchases</h3>`;
-  h += kv("Non-fuel sales", `Shop ${ugx(managerEntry?.shop_sales || 0)} · LPG ${ugx(managerEntry?.lpg_sales || 0)} · Lubes ${ugx(managerEntry?.lubes_sales || 0)}`);
+  h += kv("Non-fuel sales", `Shop ${ugx(managerEntry?.shop_sales || 0)} · LPG ${ugx(managerEntry?.lpg_sales || 0)} · Lubes ${ugx(managerEntry?.lubes_sales || 0)} · Filters ${ugx(managerEntry?.filters_sales || 0)}`);
   h += kv("Own-use", ownUse.length ? ownUse.map((o) => `${o.product} ${lit(o.litres)}L (${o.reason})`).join(", ") : "None");
   h += kv("Stock purchases from takings", stockPurchases.length ? stockPurchases.map((s) => ugx(s.amount)).join(", ") : "None");
 

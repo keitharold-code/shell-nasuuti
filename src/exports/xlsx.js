@@ -9,7 +9,10 @@ const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
 
 // Fix 5: same two-table seam as the PDF export (Sales & GP, then
 // Stock/costs/cash), here as two sheets instead of one wide "Daily" sheet.
-const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+// 2.5: Filters (calc.js appends it last, index 23, so every other index
+// here stays stable) is placed next to the other non-fuel lines by
+// reordering THIS display array — see pdf.js's own copy of this note.
+const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 23, 10, 11];
 const T2_IDX = [0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 export function exportXlsx(rows, discrepancies, settings, from, to) {
@@ -53,6 +56,7 @@ export function exportXlsx(rows, discrepancies, settings, from, to) {
     ["Airtel Pay (UGX)", Math.round(T.payAirtel)],
     ["MTN MoMo Pay (UGX)", Math.round(T.payMomoMtn)],
     ["Absa Card (UGX)", Math.round(T.payAbsa)],
+    ["Wendi (UGX)", Math.round(T.payWendi)],
     ...(T.deliveriesMissingDips ? [["Deliveries missing dips", T.deliveriesMissingDips]] : []),
     [],
     ["Product", "Litres sold", "Stock var (L)"],

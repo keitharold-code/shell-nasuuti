@@ -18,6 +18,7 @@ import {
   draftOtherIncome,
   pettyCashLedger,
   uploadDayRecordPhoto,
+  wendiSettlements, draftWendiTransactionIds, fetchWendiBalance,
 } from "../lib/records.js";
 import { buildCashierText, hashText } from "../lib/whatsapp.js";
 import { toast } from "../lib/toast.js";
@@ -37,6 +38,9 @@ let myEvents = []; // day_record_events targeted at 'cashier' for currentDate
 let reviewOpen = false;
 let reviewFlags = [];
 let reviewExplanations = [];
+let wendiTxns = [];
+let wendiSettles = [];
+let wendiBalance = null;
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -96,8 +100,16 @@ function build(root) {
         <label class="f">Airtel Pay<input type="number" step="any" min="0" inputmode="decimal" id="pay-airtel"></label>
         <label class="f">MTN MoMo Pay<input type="number" step="any" min="0" inputmode="decimal" id="pay-momo"></label>
         <label class="f">Absa Card<input type="number" step="any" min="0" inputmode="decimal" id="pay-absa"></label>
+        <label class="f">Wendi<input type="number" step="any" min="0" inputmode="decimal" id="pay-wendi"></label>
       </div>
       <button class="btn primary" id="savePaymentsBtn">Save payment channels</button>
+
+      <h3 style="margin:14px 0 6px">Wendi transaction IDs <small>optional</small></h3>
+      <div class="tscroll" style="margin-bottom:10px"><table id="wendiTxnTable"></table></div>
+      <div class="admin-grid">
+        <label class="f">Transaction ID<input type="text" id="wendi-txn"></label>
+      </div>
+      <button class="btn" id="addWendiTxnBtn">Add transaction ID</button>
     </section>
 
     <section class="block">
@@ -168,6 +180,17 @@ function build(root) {
       </label>
       <label class="f" style="margin-top:6px">Note (if different from usual)<input type="text" id="bankingFlagNote"></label>
       <button class="btn primary" id="saveBankingBtn">Save banking</button>
+
+      <h3 style="margin:14px 0 6px">Wendi settlement <small>money moved from the merchant wallet to Centenary</small></h3>
+      <div class="tscroll" style="margin-bottom:10px"><table id="wendiSettleTable"></table></div>
+      <div class="admin-grid">
+        <label class="f">Settlement date<input type="date" id="ws-date"></label>
+        <label class="f">Amount moved<input type="number" step="any" min="0" inputmode="decimal" id="ws-amount"></label>
+        <label class="f">Fee<input type="number" step="any" min="0" inputmode="decimal" id="ws-fee"></label>
+        <label class="f">Reference<input type="text" id="ws-ref"></label>
+      </div>
+      <button class="btn" id="addWendiSettleBtn">Add settlement</button>
+      <p class="hint" id="wendiBalanceHint"></p>
     </section>
 
     <section class="block" id="previewBlock">
@@ -223,6 +246,12 @@ function build(root) {
     if (b) onDeletePettyCash(root, Number(b.dataset.del));
   });
   $(root, "saveBankingBtn").addEventListener("click", () => onSaveBanking(root));
+  $(root, "addWendiTxnBtn").addEventListener("click", () => onAddWendiTxn(root));
+  $(root, "wendiTxnTable").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-deltxn]");
+    if (b) onDeleteWendiTxn(root, Number(b.dataset.deltxn));
+  });
+  $(root, "addWendiSettleBtn").addEventListener("click", () => onAddWendiSettle(root));
   $(root, "submitBtn").addEventListener("click", () => openReview(root));
   $(root, "recallBtn").addEventListener("click", () => onRecall(root));
   $(root, "reviewBackBtn").addEventListener("click", () => closeReview(root));
@@ -315,7 +344,7 @@ async function loadDate(root) {
   currentDate = date;
   dayRecord = await fetchDayRecord(date).catch(() => null);
 
-  const [c, safe, rec, dep, draftExp, pc, prices, nozzles, manager, credits, ev] = await Promise.all([
+  const [c, safe, rec, dep, draftExp, pc, prices, nozzles, manager, credits, ev, txns, settles, balance] = await Promise.all([
     fetchCashierDayEntry(date).catch(() => null),
     listSafeCounts(date).catch(() => []),
     listDraftRecoveries(date).catch(() => []),
@@ -331,6 +360,9 @@ async function loadDate(root) {
     fetchManagerDayEntry(date).catch(() => null),
     listDraftCreditPrepaidDraws(date).catch(() => []),
     listDayRecordEvents(date).catch(() => []),
+    draftWendiTransactionIds.list(date).catch(() => []),
+    wendiSettlements.list(date).catch(() => []),
+    fetchWendiBalance().catch(() => null),
   ]);
   cashierEntry = c;
   safeCounts = safe;
@@ -341,6 +373,9 @@ async function loadDate(root) {
   pettyCash = pc;
   const otherIncome = await draftOtherIncome.list(date).catch(() => []);
   myEvents = ev.filter((e) => e.target_role === "cashier");
+  wendiTxns = txns;
+  wendiSettles = settles;
+  wendiBalance = balance;
 
   previewInputs = { prices, nozzles, manager, credits, otherIncome };
 
@@ -385,10 +420,14 @@ function fillForm(root) {
   $(root, "pay-airtel").value = cashierEntry && has(cashierEntry.pay_airtel) ? cashierEntry.pay_airtel : "";
   $(root, "pay-momo").value = cashierEntry && has(cashierEntry.pay_momo_mtn) ? cashierEntry.pay_momo_mtn : "";
   $(root, "pay-absa").value = cashierEntry && has(cashierEntry.pay_absa) ? cashierEntry.pay_absa : "";
+  $(root, "pay-wendi").value = cashierEntry && has(cashierEntry.pay_wendi) ? cashierEntry.pay_wendi : "";
   $(root, "bank-amount").value = cashierEntry && has(cashierEntry.bank_centenary) ? cashierEntry.bank_centenary : "";
   $(root, "bank-slip").value = (cashierEntry && cashierEntry.banking_slip_no) || "";
   $(root, "bankingFlag").checked = cashierEntry ? Boolean(cashierEntry.non_fuel_cash_banked_with_forecourt) : true;
   $(root, "bankingFlagNote").value = (cashierEntry && cashierEntry.banking_flag_note) || "";
+  $(root, "wendiBalanceHint").textContent = wendiBalance
+    ? `Unsettled Wendi balance: UGX ${ugx(wendiBalance.unsettled_balance)}${wendiBalance.oldest_unsettled_date ? ` (oldest: ${dmy(wendiBalance.oldest_unsettled_date)})` : ""}`
+    : "";
 }
 
 function renderTables(root) {
@@ -397,6 +436,26 @@ function renderTables(root) {
   $(root, "stockPurchaseConfirmTable").innerHTML = stockPurchaseConfirmTableHtml();
   $(root, "takingsTable").innerHTML = takingsTableHtml();
   $(root, "pettyCashTable").innerHTML = pettyCashTableHtml();
+  $(root, "wendiTxnTable").innerHTML = wendiTxnTableHtml();
+  $(root, "wendiSettleTable").innerHTML = wendiSettleTableHtml();
+}
+
+function wendiTxnTableHtml() {
+  if (!wendiTxns.length) return '<tbody><tr><td class="empty">None.</td></tr></tbody>';
+  let h = "<thead><tr><th>Transaction ID</th><th></th></tr></thead><tbody>";
+  wendiTxns.forEach((t) => {
+    h += `<tr><td>${esc(t.txn_id)}</td><td>${isEditable() ? `<button class="btn danger" data-deltxn="${t.id}" style="padding:3px 8px">Remove</button>` : ""}</td></tr>`;
+  });
+  return h + "</tbody>";
+}
+
+function wendiSettleTableHtml() {
+  if (!wendiSettles.length) return '<tbody><tr><td class="empty">None recorded for this date.</td></tr></tbody>';
+  let h = "<thead><tr><th>Settlement date</th><th>Amount moved</th><th>Fee</th><th>Reference</th></tr></thead><tbody>";
+  wendiSettles.forEach((s) => {
+    h += `<tr><td>${dmy(s.settlement_date)}</td><td>${ugx(s.amount_moved)}</td><td>${ugx(s.fee)}</td><td>${esc(s.reference || "—")}</td></tr>`;
+  });
+  return h + "</tbody>";
 }
 
 function renderStatus(root) {
@@ -446,12 +505,12 @@ function renderPreview(root) {
     VP: grossByProduct.VP - (manager?.pumptest_returned_vp || 0) - (manager?.genuse_vp || 0),
   };
   const forecourtSales = sold.PMS * (prices.pms_price || 0) + sold.AGO * (prices.ago_price || 0) + sold.VP * (prices.vp_price || 0);
-  const nonFuelSales = (manager?.shop_sales || 0) + (manager?.lpg_sales || 0) + (manager?.lubes_sales || 0);
+  const nonFuelSales = (manager?.shop_sales || 0) + (manager?.lpg_sales || 0) + (manager?.lubes_sales || 0) + (manager?.filters_sales || 0);
   const otherIncomeSum = (otherIncome || []).reduce((s, o) => s + Number(o.amount || 0), 0);
   const creditSum = (credits || []).filter((c) => c.type === "credit").reduce((s, c) => s + Number(c.amount || 0), 0);
   const channels =
     num($(root, "pay-shell").value) + num($(root, "pay-visa").value) + num($(root, "pay-airtel").value) +
-    num($(root, "pay-momo").value) + num($(root, "pay-absa").value) + creditSum;
+    num($(root, "pay-momo").value) + num($(root, "pay-absa").value) + num($(root, "pay-wendi").value) + creditSum;
   const expected = forecourtSales + nonFuelSales + otherIncomeSum - channels;
   const countedCash = safeCounts.reduce((s, c) => s + Number(c.counted_amount || 0), 0);
   const overShort = countedCash - expected;
@@ -516,9 +575,58 @@ async function onSavePayments(root) {
       pay_airtel: numOrNull($(root, "pay-airtel").value),
       pay_momo_mtn: numOrNull($(root, "pay-momo").value),
       pay_absa: numOrNull($(root, "pay-absa").value),
+      pay_wendi: numOrNull($(root, "pay-wendi").value),
     });
+    cashierEntry = await fetchCashierDayEntry(currentDate);
     toast("Payment channels saved.");
     renderPreview(root);
+  } catch (err) {
+    toast("Couldn't save: " + (err.message || ""));
+  }
+}
+
+async function onAddWendiTxn(root) {
+  const txnId = $(root, "wendi-txn").value.trim();
+  if (!txnId) { toast("Enter the transaction ID."); return; }
+  try {
+    await draftWendiTransactionIds.add({ trading_date: currentDate, txn_id: txnId });
+    $(root, "wendi-txn").value = "";
+    wendiTxns = await draftWendiTransactionIds.list(currentDate);
+    $(root, "wendiTxnTable").innerHTML = wendiTxnTableHtml();
+    toast("Transaction ID added.");
+  } catch (err) {
+    toast("Couldn't add: " + (err.message || ""));
+  }
+}
+
+async function onDeleteWendiTxn(root, id) {
+  if (!confirm("Remove this transaction ID?")) return;
+  await draftWendiTransactionIds.remove(id);
+  wendiTxns = await draftWendiTransactionIds.list(currentDate);
+  $(root, "wendiTxnTable").innerHTML = wendiTxnTableHtml();
+}
+
+async function onAddWendiSettle(root) {
+  const settlementDate = $(root, "ws-date").value;
+  const amount = $(root, "ws-amount").value;
+  if (!settlementDate || amount === "" || num(amount) <= 0) {
+    toast("Enter the settlement date and amount moved.");
+    return;
+  }
+  try {
+    await wendiSettlements.add({
+      trading_date: currentDate,
+      settlement_date: settlementDate,
+      amount_moved: num(amount),
+      fee: num($(root, "ws-fee").value || 0),
+      reference: $(root, "ws-ref").value.trim() || null,
+    });
+    ["ws-date", "ws-amount", "ws-fee", "ws-ref"].forEach((id) => ($(root, id).value = ""));
+    wendiSettles = await wendiSettlements.list(currentDate);
+    wendiBalance = await fetchWendiBalance().catch(() => null);
+    $(root, "wendiSettleTable").innerHTML = wendiSettleTableHtml();
+    fillForm(root);
+    toast("Settlement recorded.");
   } catch (err) {
     toast("Couldn't save: " + (err.message || ""));
   }
@@ -688,6 +796,8 @@ function reviewBodyHtml(root) {
   h += kv("Airtel Pay", ugx(cashierEntry?.pay_airtel || 0));
   h += kv("MTN MoMo Pay", ugx(cashierEntry?.pay_momo_mtn || 0));
   h += kv("Absa Card", ugx(cashierEntry?.pay_absa || 0));
+  h += kv("Wendi", ugx(cashierEntry?.pay_wendi || 0));
+  h += kv("Wendi transaction IDs", wendiTxns.length ? wendiTxns.map((t) => esc(t.txn_id)).join(", ") : "None entered");
 
   h += `<h3 style="margin-top:14px">C/D · Recoveries &amp; prepaid deposits</h3>`;
   h += kv("Recoveries", recoveries.length ? recoveries.map((r) => ugx(r.amount)).join(", ") : "None");
@@ -700,6 +810,8 @@ function reviewBodyHtml(root) {
   h += `<h3 style="margin-top:14px">G · Banking</h3>`;
   h += kv("Banked", ugx(cashierEntry?.bank_centenary || 0));
   h += kv("Slip no.", esc(cashierEntry?.banking_slip_no || "— none entered —"));
+  h += kv("Wendi settlements today", wendiSettles.length ? wendiSettles.map((s) => `${ugx(s.amount_moved)} (fee ${ugx(s.fee)})`).join(", ") : "None");
+  h += kv("Unsettled Wendi balance", wendiBalance ? ugx(wendiBalance.unsettled_balance) : "—");
 
   h += `<h3 style="margin-top:14px">Expected cash</h3>`;
   h += root ? $(root, "previewReadout").innerHTML : "";
@@ -810,10 +922,10 @@ async function onSubmit(root) {
     (grossByProduct.PMS - (manager?.pumptest_returned_pms || 0) - (manager?.genuse_pms || 0)) * (prices?.pms_price || 0) +
     (grossByProduct.AGO - (manager?.pumptest_returned_ago || 0) - (manager?.genuse_ago || 0)) * (prices?.ago_price || 0) +
     (grossByProduct.VP - (manager?.pumptest_returned_vp || 0) - (manager?.genuse_vp || 0)) * (prices?.vp_price || 0);
-  const nonFuelSales = (manager?.shop_sales || 0) + (manager?.lpg_sales || 0) + (manager?.lubes_sales || 0);
+  const nonFuelSales = (manager?.shop_sales || 0) + (manager?.lpg_sales || 0) + (manager?.lubes_sales || 0) + (manager?.filters_sales || 0);
   const otherIncomeSum = (otherIncome || []).reduce((s, o) => s + Number(o.amount || 0), 0);
   const creditSum = (credits || []).filter((c) => c.type === "credit").reduce((s, c) => s + Number(c.amount || 0), 0);
-  const channels = (cEntry?.pay_shell_card || 0) + (cEntry?.pay_visa || 0) + (cEntry?.pay_airtel || 0) + (cEntry?.pay_momo_mtn || 0) + (cEntry?.pay_absa || 0) + creditSum;
+  const channels = (cEntry?.pay_shell_card || 0) + (cEntry?.pay_visa || 0) + (cEntry?.pay_airtel || 0) + (cEntry?.pay_momo_mtn || 0) + (cEntry?.pay_absa || 0) + (cEntry?.pay_wendi || 0) + creditSum;
   const recordsExpectedCash = forecourtSales + nonFuelSales + otherIncomeSum - channels;
   const countedCash = safe.reduce((s, c) => s + Number(c.counted_amount || 0), 0);
   const expected = {

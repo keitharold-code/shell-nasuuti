@@ -116,6 +116,7 @@ export function rowToNonFuelMargin(row) {
     shop: row.shop_pct,
     lpg: row.lpg_pct,
     lubes: row.lubes_pct,
+    filters: row.filters_pct,
     endDate: row.end_date,
     reason: row.reason,
   };
@@ -127,6 +128,7 @@ export function nonFuelMarginToRow(m) {
     shop_pct: m.shop,
     lpg_pct: m.lpg,
     lubes_pct: m.lubes,
+    filters_pct: m.filters,
     end_date: m.endDate || null,
     reason: m.reason || null,
   };
@@ -462,6 +464,32 @@ export async function addCustomer({ name, phone, notes }) {
 
 export async function setCustomerActive(id, isActive) {
   const { error } = await supabase.from("customers").update({ is_active: isActive }).eq("id", id);
+  if (error) throw error;
+}
+
+// 2.5: credit limit and billing cycle are stored here; nothing reads
+// them yet (that's Phase 5's dashboard — the debtors table and
+// Kayunga's own Sat-Fri/due-Friday line), so this is storage only.
+export async function setCustomerCreditTerms(id, { creditLimit, billingCycleStartDow, billingDueDow }) {
+  const { error } = await supabase
+    .from("customers")
+    .update({
+      credit_limit: creditLimit,
+      billing_cycle_start_dow: billingCycleStartDow,
+      billing_due_dow: billingDueDow,
+    })
+    .eq("id", id);
+  if (error) throw error;
+}
+
+// Director-only (RLS inside the function itself — merge_customers()
+// checks is_admin()). Moves every draw/recovery/deposit, draft and
+// approved, from fromId to toId and deactivates fromId; logged with the
+// reason in audit_log. Built for the real "Kayunga Foods Ltd" vs
+// "Kayunga Foods & Beverages Ltd" duplicate found in the Nov/Dec audits,
+// not hardcoded to it.
+export async function mergeCustomers(fromId, toId, reason) {
+  const { error } = await supabase.rpc("merge_customers", { p_from_id: fromId, p_to_id: toId, p_reason: reason });
   if (error) throw error;
 }
 

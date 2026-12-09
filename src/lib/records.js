@@ -272,6 +272,18 @@ export const draftOtherOwnUse = draftTable("draft_other_own_use");
 export const draftOtherIncome = draftTable("draft_other_income");
 export const draftPaymentChannelSplits = draftTable("draft_payment_channel_splits");
 
+// 2.7: Wendi settlements/transaction IDs are standalone primitives
+// (0042's own comment — real the moment written, not copied at
+// approval), so the plain draftTable() shape fits them as-is.
+export const wendiSettlements = draftTable("wendi_settlements", { orderBy: "settlement_date" });
+export const draftWendiTransactionIds = draftTable("draft_wendi_transaction_ids", { orderBy: "id" });
+
+export async function fetchWendiBalance() {
+  const { data, error } = await supabase.from("v_wendi_balance").select("*").maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
 // Customer-linked drafts join the customer name, same as data.js's
 // Phase 1 equivalents.
 export async function listDraftCreditPrepaidDraws(date) {
@@ -425,7 +437,12 @@ export async function signedPhotoUrl(path) {
 export async function fetchRecordsSettings() {
   const { data, error } = await supabase
     .from("settings")
-    .select("records_go_live_date, manager_deadline_time, cashier_deadline_time")
+    .select(`
+      records_go_live_date, manager_deadline_time, cashier_deadline_time,
+      meter_ceiling_pms, meter_ceiling_ago, meter_ceiling_vp, unusual_nozzle_multiplier,
+      delivery_variance_pct, stock_variance_pct, cash_over_short_threshold,
+      wendi_fee_pct, wendi_settlement_days
+    `)
     .eq("id", 1)
     .maybeSingle();
   if (error) throw error;

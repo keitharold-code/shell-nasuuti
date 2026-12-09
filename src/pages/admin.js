@@ -7,7 +7,7 @@ import {
   saveBankingSettings,
   listOpeningStock, setOpeningStock,
   listVivoInvoices, addVivoInvoice, deleteVivoInvoice,
-  listCustomers, addCustomer, setCustomerActive,
+  listCustomers, addCustomer, setCustomerActive, setCustomerCreditTerms, mergeCustomers,
   listDeliveryShortfalls, listVivoClaims, listShortageRefunds, fileVivoClaim, updateVivoClaim,
 } from "../lib/data.js";
 import { listProfiles, setUserRole, inviteUser, setUserActive } from "../lib/adminUsers.js";
@@ -56,10 +56,12 @@ function priceFormHtml() {
 
 function marginTableHtml(settings) {
   const list = [...(settings.nonFuelMarginHistory || [])].sort((a, b) => (a.from < b.from ? 1 : -1));
-  let h = "<thead><tr><th>Effective from</th><th>Shop %</th><th>LPG %</th><th>Lubes %</th><th>Reason</th><th></th></tr></thead><tbody>";
-  if (!list.length) h += '<tr><td colspan="6" class="empty">No margin history yet. Add the current margins below.</td></tr>';
+  let h = "<thead><tr><th>Effective from</th><th>Shop %</th><th>LPG %</th><th>Lubes %</th><th>Filters %</th><th>Reason</th><th></th></tr></thead><tbody>";
+  if (!list.length) h += '<tr><td colspan="7" class="empty">No margin history yet. Add the current margins below.</td></tr>';
   list.forEach((m) => {
     h += `<tr style="cursor:default"><td>${dmy(m.from)}</td><td>${m.shop}</td><td>${m.lpg}</td><td>${m.lubes}</td><td>${
+      m.filters ?? "—"
+    }</td><td>${
       m.reason || ""
     }</td><td><button class="btn danger" data-delmargin="${m.from}" style="padding:4px 10px">Remove</button></td></tr>`;
   });
@@ -90,17 +92,37 @@ function vivoInvoicesTableHtml() {
   return h + "</tbody>";
 }
 
+const DOW_LABEL = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function dowSelectHtml(id, selected) {
+  let h = `<select id="${id}" style="padding:3px"><option value="">—</option>`;
+  DOW_LABEL.forEach((lbl, i) => {
+    h += `<option value="${i}" ${selected === i ? "selected" : ""}>${lbl}</option>`;
+  });
+  return h + "</select>";
+}
+
+// 2.5: credit limit and billing cycle (storage only — Phase 5's
+// dashboard is what reads these, per the margin table's own note).
 function customersTableHtml() {
   if (!customers.length) return '<tbody><tr><td class="empty">No customers yet.</td></tr></tbody>';
-  let h = "<thead><tr><th>Name</th><th>Phone</th><th>Notes</th><th></th></tr></thead><tbody>";
+  let h = "<thead><tr><th>Name</th><th>Phone</th><th>Notes</th><th>Credit limit</th><th>Billing cycle start</th><th>Due day</th><th></th></tr></thead><tbody>";
   customers.forEach((c) => {
     h += `<tr><td>${c.name}${c.is_active ? "" : ' <span class="badge inactive">Inactive</span>'}</td><td>${
       c.phone || "—"
-    }</td><td>${c.notes || "—"}</td><td><button class="btn ${c.is_active ? "danger" : ""}" data-togglecust="${c.id}" data-active="${
+    }</td><td>${c.notes || "—"}</td>` +
+      `<td><input type="number" step="any" min="0" inputmode="decimal" id="cl-${c.id}" value="${c.credit_limit ?? ""}" style="width:110px"></td>` +
+      `<td>${dowSelectHtml("cs-" + c.id, c.billing_cycle_start_dow)}</td>` +
+      `<td>${dowSelectHtml("cd-" + c.id, c.billing_due_dow)}</td>` +
+      `<td><button class="btn" data-savecust="${c.id}" style="padding:4px 10px">Save</button> <button class="btn ${c.is_active ? "danger" : ""}" data-togglecust="${c.id}" data-active="${
       c.is_active
     }" style="padding:4px 10px">${c.is_active ? "Deactivate" : "Reactivate"}</button></td></tr>`;
   });
   return h + "</tbody>";
+}
+
+function customerOptionsHtml() {
+  return customers.filter((c) => c.is_active).map((c) => `<option value="${c.id}">${c.name}</option>`).join("");
 }
 
 function shortfallsTableHtml() {
@@ -186,6 +208,8 @@ async function loadPhase1Data(root) {
   $(root, "openingStockTable").innerHTML = openingStockTableHtml();
   $(root, "vivoInvoicesTable").innerHTML = vivoInvoicesTableHtml();
   $(root, "customersTable").innerHTML = customersTableHtml();
+  $(root, "merge-from").innerHTML = customerOptionsHtml();
+  $(root, "merge-to").innerHTML = customerOptionsHtml();
   $(root, "shortfallsTable").innerHTML = shortfallsTableHtml();
   $(root, "vivoClaimsTable").innerHTML = vivoClaimsTableHtml();
 }
@@ -211,6 +235,7 @@ function build(root) {
         <label class="f">Shop %<input type="number" step="any" inputmode="decimal" id="mf-shop"></label>
         <label class="f">LPG %<input type="number" step="any" inputmode="decimal" id="mf-lpg"></label>
         <label class="f">Lubes %<input type="number" step="any" inputmode="decimal" id="mf-lubes"></label>
+        <label class="f">Filters %<input type="number" step="any" inputmode="decimal" id="mf-filters" placeholder="0"></label>
         <label class="f">Reason<input type="text" id="mf-reason"></label>
       </div>
       <button class="btn primary" id="addMarginBtn">Add margin change</button>
@@ -273,6 +298,15 @@ function build(root) {
         <label class="f">Notes<input type="text" id="cust-notes"></label>
       </div>
       <button class="btn primary" id="addCustomerBtn">Add customer</button>
+
+      <h2 style="font-size:17px;margin-top:18px">Merge customers</h2>
+      <p class="hint" style="margin-top:0">Moves every draw, recovery and deposit (draft and already-approved) from one customer record to the other, and deactivates the one merged away. Logged with the reason.</p>
+      <div class="admin-grid">
+        <label class="f">Merge this one<select id="merge-from"></select></label>
+        <label class="f">Into this one<select id="merge-to"></select></label>
+        <label class="f">Reason<input type="text" id="merge-reason" placeholder="Same real customer, two records"></label>
+      </div>
+      <button class="btn danger" id="mergeCustomersBtn">Merge</button>
     </section>
 
     <section class="block">
@@ -292,8 +326,25 @@ function build(root) {
         <label class="f">Cashier deadline (next-day)<input type="time" id="rs-cshDeadline"></label>
         <label class="f">Records go-live date<input type="date" id="rs-goLive"></label>
       </div>
-      <button class="btn primary" id="saveRecordsSettingsBtn">Save Records settings</button>
       <p class="hint">Before the go-live date, the existing cash check keeps running unchanged. From that date on, Section 3's Expected cash/Over(Short)/Not banked take over for every approved day.</p>
+
+      <h2 style="font-size:17px;margin-top:18px">Flag thresholds <small>2.2/2.3's blocking errors and warnings</small></h2>
+      <div class="admin-grid">
+        <label class="f">Meter ceiling — PMS (L/day)<input type="number" step="any" id="rs-ceilPms"></label>
+        <label class="f">Meter ceiling — AGO (L/day)<input type="number" step="any" id="rs-ceilAgo"></label>
+        <label class="f">Meter ceiling — V-Power (L/day)<input type="number" step="any" id="rs-ceilVp"></label>
+        <label class="f">Unusual-volume multiplier<input type="number" step="any" id="rs-nozMult"></label>
+        <label class="f">Delivery variance %<input type="number" step="any" id="rs-devPct"></label>
+        <label class="f">Stock variance %<input type="number" step="any" id="rs-stockPct"></label>
+        <label class="f">Cash over/short threshold (UGX)<input type="number" step="any" id="rs-cashThresh"></label>
+      </div>
+
+      <h2 style="font-size:17px;margin-top:18px">Wendi (Pearl Bank wallet)</h2>
+      <div class="admin-grid">
+        <label class="f">Merchant fee %<input type="number" step="any" id="rs-wendiFee"></label>
+        <label class="f">Settlement days<input type="number" step="1" min="0" id="rs-wendiDays"></label>
+      </div>
+      <button class="btn primary" id="saveRecordsSettingsBtn">Save Records settings</button>
     </section>
 
     <section class="block">
@@ -379,9 +430,12 @@ function build(root) {
 
   $(root, "addCustomerBtn").addEventListener("click", () => onAddCustomer(root));
   $(root, "customersTable").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-togglecust]");
-    if (b) onToggleCustomer(root, b.dataset.togglecust, b.dataset.active === "true");
+    const toggleBtn = e.target.closest("[data-togglecust]");
+    if (toggleBtn) onToggleCustomer(root, toggleBtn.dataset.togglecust, toggleBtn.dataset.active === "true");
+    const saveBtn = e.target.closest("[data-savecust]");
+    if (saveBtn) onSaveCustomerTerms(root, Number(saveBtn.dataset.savecust));
   });
+  $(root, "mergeCustomersBtn").addEventListener("click", () => onMergeCustomers(root));
 
   $(root, "saveRecordsSettingsBtn").addEventListener("click", () => onSaveRecordsSettings(root));
   $(root, "addStandinBtn").addEventListener("click", () => onAddStandin(root));
@@ -478,14 +532,19 @@ async function onRemovePrice(from) {
 async function onAddMargin(root) {
   const from = $(root, "mf-from").value;
   const shop = $(root, "mf-shop").value, lpg = $(root, "mf-lpg").value, lubes = $(root, "mf-lubes").value;
+  const filters = $(root, "mf-filters").value;
   if (!from || shop === "" || lpg === "" || lubes === "") {
     toast("Enter the effective date and all three margins.");
     return;
   }
   try {
-    await addNonFuelMargin({ from, shop: num(shop), lpg: num(lpg), lubes: num(lubes), reason: $(root, "mf-reason").value.trim() });
+    await addNonFuelMargin({
+      from, shop: num(shop), lpg: num(lpg), lubes: num(lubes),
+      filters: filters === "" ? null : num(filters),
+      reason: $(root, "mf-reason").value.trim(),
+    });
     toast("Margins from " + dmy(from) + " saved.");
-    ["mf-shop", "mf-lpg", "mf-lubes", "mf-reason"].forEach((id) => ($(root, id).value = ""));
+    ["mf-shop", "mf-lpg", "mf-lubes", "mf-filters", "mf-reason"].forEach((id) => ($(root, id).value = ""));
   } catch (err) {
     toast("Couldn't save: " + (err.message || ""));
   }
@@ -639,6 +698,43 @@ async function onToggleCustomer(root, id, currentlyActive) {
   }
 }
 
+async function onSaveCustomerTerms(root, id) {
+  try {
+    const limit = $(root, "cl-" + id).value;
+    const startDow = $(root, "cs-" + id).value;
+    const dueDow = $(root, "cd-" + id).value;
+    await setCustomerCreditTerms(id, {
+      creditLimit: limit === "" ? null : num(limit),
+      billingCycleStartDow: startDow === "" ? null : Number(startDow),
+      billingDueDow: dueDow === "" ? null : Number(dueDow),
+    });
+    toast("Saved.");
+    await loadPhase1Data(root);
+  } catch (err) {
+    toast("Couldn't save: " + (err.message || ""));
+  }
+}
+
+async function onMergeCustomers(root) {
+  const fromId = Number($(root, "merge-from").value);
+  const toId = Number($(root, "merge-to").value);
+  const reason = $(root, "merge-reason").value.trim();
+  if (!fromId || !toId) { toast("Pick both customers."); return; }
+  if (fromId === toId) { toast("Pick two different customers."); return; }
+  if (!reason) { toast("Enter a reason."); return; }
+  const fromName = customers.find((c) => c.id === fromId)?.name;
+  const toName = customers.find((c) => c.id === toId)?.name;
+  if (!confirm(`Merge "${fromName}" into "${toName}"? Every draw, recovery and deposit moves across, and "${fromName}" is deactivated. This cannot be undone from here.`)) return;
+  try {
+    await mergeCustomers(fromId, toId, reason);
+    toast(`Merged. "${fromName}" is now inactive.`);
+    $(root, "merge-reason").value = "";
+    await loadPhase1Data(root);
+  } catch (err) {
+    toast("Couldn't merge: " + (err.message || ""));
+  }
+}
+
 function standinsTableHtml() {
   if (!standins.length) return '<tbody><tr><td class="empty">No stand-ins assigned.</td></tr></tbody>';
   let h = "<thead><tr><th>Date</th><th>Role</th><th>Stand-in</th><th></th></tr></thead><tbody>";
@@ -659,11 +755,25 @@ async function loadRecordsAdmin(root) {
     toast("Couldn't load Records settings: " + (err.message || ""));
     return;
   }
+  const RS_IDS = [
+    "rs-mgrDeadline", "rs-cshDeadline", "rs-goLive",
+    "rs-ceilPms", "rs-ceilAgo", "rs-ceilVp", "rs-nozMult", "rs-devPct", "rs-stockPct", "rs-cashThresh",
+    "rs-wendiFee", "rs-wendiDays",
+  ];
   const active = document.activeElement;
-  if (!(root.contains(active) && ["rs-mgrDeadline", "rs-cshDeadline", "rs-goLive"].includes(active.id))) {
+  if (!(root.contains(active) && RS_IDS.includes(active.id))) {
     $(root, "rs-mgrDeadline").value = (recordsSettings?.manager_deadline_time || "10:00").slice(0, 5);
     $(root, "rs-cshDeadline").value = (recordsSettings?.cashier_deadline_time || "12:00").slice(0, 5);
     $(root, "rs-goLive").value = recordsSettings?.records_go_live_date || "";
+    $(root, "rs-ceilPms").value = recordsSettings?.meter_ceiling_pms ?? 5000;
+    $(root, "rs-ceilAgo").value = recordsSettings?.meter_ceiling_ago ?? 5000;
+    $(root, "rs-ceilVp").value = recordsSettings?.meter_ceiling_vp ?? 5000;
+    $(root, "rs-nozMult").value = recordsSettings?.unusual_nozzle_multiplier ?? 2;
+    $(root, "rs-devPct").value = recordsSettings?.delivery_variance_pct ?? 0.5;
+    $(root, "rs-stockPct").value = recordsSettings?.stock_variance_pct ?? 0.5;
+    $(root, "rs-cashThresh").value = recordsSettings?.cash_over_short_threshold ?? 50000;
+    $(root, "rs-wendiFee").value = recordsSettings?.wendi_fee_pct ?? 0;
+    $(root, "rs-wendiDays").value = recordsSettings?.wendi_settlement_days ?? 2;
   }
   $(root, "standinsTable").innerHTML = standinsTableHtml();
   $(root, "si-user").innerHTML = profilesForStandins
@@ -678,6 +788,15 @@ async function onSaveRecordsSettings(root) {
       manager_deadline_time: $(root, "rs-mgrDeadline").value || "10:00",
       cashier_deadline_time: $(root, "rs-cshDeadline").value || "12:00",
       records_go_live_date: $(root, "rs-goLive").value || null,
+      meter_ceiling_pms: num($(root, "rs-ceilPms").value || 5000),
+      meter_ceiling_ago: num($(root, "rs-ceilAgo").value || 5000),
+      meter_ceiling_vp: num($(root, "rs-ceilVp").value || 5000),
+      unusual_nozzle_multiplier: num($(root, "rs-nozMult").value || 2),
+      delivery_variance_pct: num($(root, "rs-devPct").value || 0.5),
+      stock_variance_pct: num($(root, "rs-stockPct").value || 0.5),
+      cash_over_short_threshold: num($(root, "rs-cashThresh").value || 50000),
+      wendi_fee_pct: num($(root, "rs-wendiFee").value || 0),
+      wendi_settlement_days: num($(root, "rs-wendiDays").value || 2),
     });
     toast("Records settings saved.");
     loadRecordsAdmin(root);

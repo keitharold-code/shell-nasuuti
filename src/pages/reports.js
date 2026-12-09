@@ -112,6 +112,7 @@ async function refresh(root) {
     ["Airtel Pay", ugx(T.payAirtel)],
     ["MTN MoMo Pay", ugx(T.payMomoMtn)],
     ["Absa Card", ugx(T.payAbsa)],
+    ["Wendi", ugx(T.payWendi)],
     ["Stock discrepancies flagged", String(D.length)],
     // Fix 3c: a day missing dips reads as "dips not recorded" in the
     // table above, not a false 0 — this is the period-wide count.

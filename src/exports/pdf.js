@@ -10,7 +10,12 @@ import { toast } from "../lib/toast.js";
 // seam the KPI summary already implies (sales/GP vs stock/cost/cash),
 // each half with its own totals row, rather than shrinking fonts
 // further on a single wide table.
-const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+// 2.5: Filters (calc.js's COLS/rowVals append it last, at index 23, to
+// keep every other index stable) is placed here next to the other
+// non-fuel lines by REORDERING this display array, not by renumbering
+// rowVals — T1_IDX only says what order columns are picked and shown in,
+// so moving a column here never touches isLit/isSgn/T2_IDX's indices.
+const T1_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 23, 10, 11];
 const T2_IDX = [0, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
@@ -77,6 +82,7 @@ export function exportPdf(rows, discrepancies, settings, from, to) {
       ["Airtel Pay", ugx(T.payAirtel)],
       ["MTN MoMo Pay", ugx(T.payMomoMtn)],
       ["Absa Card", ugx(T.payAbsa)],
+      ["Wendi", ugx(T.payWendi)],
       ...(T.deliveriesMissingDips ? [["Deliveries missing dips", String(T.deliveriesMissingDips)]] : []),
     ],
     columnStyles: { 1: { halign: "right" } },

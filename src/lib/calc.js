@@ -251,6 +251,11 @@ export const COLS = [
   "Cash over/short",
   "Unaccounted sales",
   "Cash not banked",
+  // 2.5: appended last, not grouped with Shop/LPG/Lubes — every existing
+  // index above (isLit/isSgn in this file, T1_IDX/T2_IDX in the exports)
+  // stays correct unchanged; T1_IDX re-orders its OWN array to show this
+  // next to the other non-fuel lines without touching this one.
+  "Filters",
 ];
 
 export function rowVals(row) {
@@ -278,6 +283,7 @@ export function rowVals(row) {
     row.cash_over_short,
     row.banking_applicable ? row.unaccounted_sales : null,
     row.banking_applicable ? row.cash_not_banked : null,
+    row.filters_sales,
   ];
 }
 
@@ -302,6 +308,9 @@ export function totals(rows) {
     // though the columns were already there in v_daily_report).
     cashExpected: 0, cashDrop: 0, bankCentenary: 0, bankExim: 0,
     payShellCard: 0, payVisa: 0, payAirtel: 0, payMomoMtn: 0, payAbsa: 0,
+    // 2.5/2.7: Filters (a fourth non-fuel line) and Wendi (a sixth
+    // payment channel), same shape as every other line/channel above.
+    filters: 0, payWendi: 0,
   };
   rows.forEach((row) => {
     T.pms += num(row.litres_pms);
@@ -313,6 +322,7 @@ export function totals(rows) {
     T.shop += num(row.shop_sales);
     T.lpg += num(row.lpg_sales);
     T.lubes += num(row.lubes_sales);
+    T.filters += num(row.filters_sales);
     T.nfGP += num(row.nf_gp);
     T.totalGP += num(row.total_gp);
     T.totalSales += num(row.total_sales);
@@ -338,6 +348,7 @@ export function totals(rows) {
     T.payAirtel += num(row.pay_airtel);
     T.payMomoMtn += num(row.pay_momo_mtn);
     T.payAbsa += num(row.pay_absa);
+    T.payWendi += num(row.pay_wendi);
     if (row.banking_applicable) {
       T.unaccountedSales += num(row.unaccounted_sales);
       T.cashNotBanked += num(row.cash_not_banked);
@@ -359,6 +370,7 @@ export function totVals(T) {
     T.cashOverShort,
     T.bankingChecksApplicable ? T.unaccountedSales : null,
     T.bankingChecksApplicable ? T.cashNotBanked : null,
+    T.filters,
   ];
 }
 

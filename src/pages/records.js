@@ -234,7 +234,7 @@ async function openReview(root, date) {
   h += kv("Status", rec?.manager_submitted_at ? "Submitted" + (rec.late_manager ? " (late)" : "") : "Not yet submitted");
   h += `<div class="hint">Nozzles: ${nozzles.map((n) => `${n.nozzle_id} ${lit(n.opening || 0)}→${lit(n.closing || 0)}`).join(", ") || "none"}</div>`;
   h += kv("Dips", `PMS ${lit(manager?.dip_pms || 0)} · AGO ${lit(manager?.dip_ago || 0)} · VP ${lit(manager?.dip_vp || 0)}`);
-  h += kv("Non-fuel sales", `Shop ${ugx(manager?.shop_sales || 0)} · LPG ${ugx(manager?.lpg_sales || 0)} · Lubes ${ugx(manager?.lubes_sales || 0)}`);
+  h += kv("Non-fuel sales", `Shop ${ugx(manager?.shop_sales || 0)} · LPG ${ugx(manager?.lpg_sales || 0)} · Lubes ${ugx(manager?.lubes_sales || 0)} · Filters ${ugx(manager?.filters_sales || 0)}`);
   h += kv("Deliveries", deliveries.length ? deliveries.map((d) => `${d.product} ${lit(d.invoiced_litres)}L`).join(", ") : "None");
   h += kv("Own-use (other)", ownUse.length ? ownUse.map((o) => `${o.product} ${lit(o.litres)}L`).join(", ") : "None");
   h += kv("Credit/prepaid draws", credits.length ? credits.map((c) => ugx(c.amount)).join(", ") : "None");
@@ -244,7 +244,7 @@ async function openReview(root, date) {
   h += "<h3 style='margin-top:16px'>Cashier</h3>";
   h += kv("Status", rec?.cashier_submitted_at ? "Submitted" + (rec.late_cashier ? " (late)" : "") : "Not yet submitted");
   h += safeCounts.map(safeCountKv).join("") || kv("Safe counts", "None");
-  h += kv("Payment channels", `Shell ${ugx(cashier?.pay_shell_card || 0)} · Visa ${ugx(cashier?.pay_visa || 0)} · Airtel ${ugx(cashier?.pay_airtel || 0)} · MoMo ${ugx(cashier?.pay_momo_mtn || 0)} · Absa ${ugx(cashier?.pay_absa || 0)}`);
+  h += kv("Payment channels", `Shell ${ugx(cashier?.pay_shell_card || 0)} · Visa ${ugx(cashier?.pay_visa || 0)} · Airtel ${ugx(cashier?.pay_airtel || 0)} · MoMo ${ugx(cashier?.pay_momo_mtn || 0)} · Absa ${ugx(cashier?.pay_absa || 0)} · Wendi ${ugx(cashier?.pay_wendi || 0)}`);
   h += kv("Recoveries", recoveries.length ? recoveries.map((r) => ugx(r.amount)).join(", ") : "None");
   h += kv("Prepaid deposits", deposits.length ? deposits.map((d) => ugx(d.amount)).join(", ") : "None");
   h += kv("Payments from takings", expenses.length ? expenses.map((e) => `${e.category} ${ugx(e.amount)}${e.confirmed_at ? " ✓" : ""}`).join(", ") : "None");
