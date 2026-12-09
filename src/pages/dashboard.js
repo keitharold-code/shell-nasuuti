@@ -142,7 +142,9 @@ function performanceHtml(from, to) {
         ${targetRow("Internal (200,000/mo)", internalTarget)}
       </tbody></table>
     </div>
-    <div class="kpis">
+    <h2 style="font-size:17px">Litres per day per product</h2>
+    ${litresChartHtml(rows)}
+    <div class="kpis" style="margin-top:14px">
       <div class="kpi"><span>Forecourt revenue</span><b class="num">${ugx(forecourt)}</b></div>
       <div class="kpi"><span>Shop</span><b class="num">${ugx(shop)}</b></div>
       <div class="kpi"><span>LPG</span><b class="num">${ugx(lpgSales)}</b></div>
@@ -156,6 +158,8 @@ function performanceHtml(from, to) {
       <div class="kpi hero"><span>Net profit</span><b class="num">${ugx(netProfit)}</b></div>
       ${gpPerLitre}
     </div>
+    <h2 style="font-size:17px">GP per day</h2>
+    ${gpChartHtml(rows)}
   `;
 }
 
@@ -214,7 +218,7 @@ function stockStatusHtml() {
       ? `${lit(s.current_stock)} L${s.stock_is_provisional ? " (provisional, " + dmy(s.stock_date) + ")" : ""}`
       : "No dip reading yet";
     return `
-      <div class="kpi">
+      <div class="kpi" style="border-left:3px solid ${PRODUCT_COLOR[label] || "var(--line)"}">
         <span>${PRODUCT_LABEL[label] || label} — ${stockLine}</span>
         <b class="num">${s.status_label || "—"}</b>
         <span>Cover ${cover} · Ordered not delivered ${lit(s.ordered_not_delivered || 0)} L · Safe order by ${s.latest_safe_order_date ? dmy(s.latest_safe_order_date) : "—"}</span>
@@ -315,6 +319,8 @@ function cashBankingHtml(from, to) {
       <div class="kpi"><span>Wendi unsettled</span><b class="num">${ugx(w.unsettled_balance || 0)}</b><span>${w.oldest_unsettled_date ? "since " + dmy(w.oldest_unsettled_date) + wendiOverdue : "—"}</span></div>
       <div class="kpi"><span>Wendi fees MTD</span><b class="num">${ugx(w.fees_in_range || 0)}</b></div>
     </div>
+    <h2 style="font-size:17px">Cash over/short per day</h2>
+    ${cashOverShortChartHtml(cashDays)}
     <div class="tscroll" style="margin-bottom:14px">
       <table><thead><tr><th>Date</th><th>Expected</th><th>Counted</th><th>Over/short</th><th>Cumulative</th><th>Banked</th><th>% banked</th><th>Flags</th></tr></thead>
       <tbody>${dailyRows || '<tr><td colspan="8" class="empty">No days in range.</td></tr>'}</tbody></table>
@@ -476,6 +482,117 @@ function dataHealthHtml(from, to) {
   `;
 }
 
+const PRODUCT_COLOR = { PMS: "var(--prod-pms)", AGO: "var(--prod-ago)", VP: "var(--prod-vp)" };
+
+function legendHtml(items) {
+  return `<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:6px;font-size:13px;color:var(--muted)">
+    ${items.map(([label, color]) => `<span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${color};margin-right:5px;vertical-align:middle"></span>${label}</span>`).join("")}
+  </div>`;
+}
+
+// litres/day/product (5.10): three lines, one per product, with each
+// product's own average over the shown range as a dashed reference
+// line in that same product's colour — "same colours everywhere"
+// means the average line is an extension of its series' identity,
+// never a 4th hue.
+function litresChartHtml(chartRows) {
+  if (!chartRows.length) return '<div class="empty">No days in range.</div>';
+  const sorted = [...chartRows].sort((a, b) => (a.trading_date < b.trading_date ? -1 : 1));
+  const W = Math.max(600, sorted.length * 28), H = 180, pad = 30;
+  const maxY = Math.max(1, ...PRODUCTS.flatMap(({ k }) => sorted.map((r) => num(r["litres_" + k.toLowerCase()]))));
+  const xStep = (W - pad * 2) / Math.max(1, sorted.length - 1);
+  const yOf = (v) => H - (v / maxY) * (H - 10);
+
+  let svg = `<svg viewBox="0 0 ${W} ${H + 22}" width="100%" role="img" aria-label="Litres per day per product" style="max-height:260px">`;
+  PRODUCTS.forEach(({ k, label }) => {
+    const color = PRODUCT_COLOR[k];
+    const vals = sorted.map((r) => num(r["litres_" + k.toLowerCase()]));
+    const avg = vals.reduce((s, v) => s + v, 0) / (vals.length || 1);
+    const pathD = vals.map((v, i) => `${i === 0 ? "M" : "L"}${pad + i * xStep},${yOf(v)}`).join(" ");
+    svg += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="2"/>`;
+    vals.forEach((v, i) => {
+      svg += `<circle cx="${pad + i * xStep}" cy="${yOf(v)}" r="2.5" fill="${color}"><title>${label} ${dmy(sorted[i].trading_date)}: ${lit(v)} L</title></circle>`;
+    });
+    svg += `<line x1="${pad}" x2="${W - pad}" y1="${yOf(avg)}" y2="${yOf(avg)}" stroke="${color}" stroke-width="1.5" stroke-dasharray="4,3" opacity="0.7"><title>${label} average: ${lit(avg)} L</title></line>`;
+  });
+  svg += `<line x1="${pad}" x2="${W - pad}" y1="${H}" y2="${H}" stroke="var(--line)"/></svg>`;
+
+  return legendHtml(PRODUCTS.map(({ k, label }) => [label + " (— avg, dashed)", PRODUCT_COLOR[k]])) + `<div style="overflow-x:auto">${svg}</div>`;
+}
+
+// GP/day (5.10): fuel vs non-fuel, same stacked-bar shape and colours
+// reports.js's own GP chart already uses, so a director sees one
+// consistent GP chart language across both screens.
+function gpChartHtml(chartRows) {
+  if (!chartRows.length) return '<div class="empty">No days in range.</div>';
+  const sorted = [...chartRows].sort((a, b) => (a.trading_date < b.trading_date ? -1 : 1));
+  const W = Math.max(600, sorted.length * 34), H = 180, pad = 24;
+  const max = Math.max(1, ...sorted.map((r) => num(r.total_gp)));
+  const bw = (W - pad * 2) / sorted.length;
+  let svg = `<svg viewBox="0 0 ${W} ${H + 22}" width="100%" role="img" aria-label="Gross profit per day" style="max-height:260px">`;
+  sorted.forEach((r, i) => {
+    const hf = (num(r.fuel_gp) / max) * (H - 10);
+    const hn = (num(r.nf_gp) / max) * (H - 10);
+    const bx = pad + i * bw + bw * 0.15, w = bw * 0.7;
+    svg += `<g><title>${dmy(r.trading_date)}${r.provisional ? " (prov.)" : ""}: ${ugx(r.total_gp)}</title><rect x="${bx}" y="${H - hf}" width="${w}" height="${hf}" fill="var(--petrol-2)"/><rect x="${bx}" y="${H - hf - hn}" width="${w}" height="${hn}" fill="var(--canopy)"/></g>`;
+  });
+  svg += `<line x1="${pad}" x2="${W - pad}" y1="${H}" y2="${H}" stroke="var(--line)"/></svg>`;
+  return legendHtml([["Fuel GP", "var(--petrol-2)"], ["Non-fuel GP", "var(--canopy)"]]) + `<div style="overflow-x:auto">${svg}</div>`;
+}
+
+// Cash over/short per day (5.10): diverging bars from a zero baseline.
+function cashOverShortChartHtml(chartRows) {
+  if (!chartRows.length) return '<div class="empty">No days in range.</div>';
+  const sorted = [...chartRows].sort((a, b) => (a.trading_date < b.trading_date ? -1 : 1));
+  const W = Math.max(600, sorted.length * 34), H = 160, pad = 24;
+  const maxAbs = Math.max(1, ...sorted.map((r) => Math.abs(num(r.cash_over_short))));
+  const bw = (W - pad * 2) / sorted.length;
+  const mid = H / 2;
+  let svg = `<svg viewBox="0 0 ${W} ${H + 22}" width="100%" role="img" aria-label="Cash over or short per day" style="max-height:220px">`;
+  sorted.forEach((r, i) => {
+    const v = num(r.cash_over_short);
+    const h = (Math.abs(v) / maxAbs) * (mid - 6);
+    const bx = pad + i * bw + bw * 0.15, w = bw * 0.7;
+    const color = v >= 0 ? "var(--go)" : "var(--signal)";
+    const y = v >= 0 ? mid - h : mid;
+    svg += `<g><title>${dmy(r.trading_date)}: ${ugx(v)}</title><rect x="${bx}" y="${y}" width="${w}" height="${h}" fill="${color}"/></g>`;
+  });
+  svg += `<line x1="${pad}" x2="${W - pad}" y1="${mid}" y2="${mid}" stroke="var(--line)"/></svg>`;
+  return legendHtml([["Over", "var(--go)"], ["Short", "var(--signal)"]]) + `<div style="overflow-x:auto">${svg}</div>`;
+}
+
+// Projected stock (5.10/5.4): one small line chart per product, each
+// with its own tank-capacity line and the 1-day-of-sales line marked
+// — a single combined chart doesn't work here since each product's
+// capacity sits on a different scale.
+function projectedStockChartHtml() {
+  if (!stockSeries.length) return '<div class="empty">No projection available.</div>';
+  const charts = PRODUCTS.map(({ k, label }) => {
+    const pts = stockSeries.filter((p) => p.product === k).sort((a, b) => (a.day_date < b.day_date ? -1 : 1));
+    if (!pts.length) return `<div><h3 style="font-size:14px;margin:0 0 6px">${label}</h3><div class="empty">No projection.</div></div>`;
+    const capacity = num(pts[0].tank_capacity);
+    const avg30 = (stockStatus.find((s) => s.product === k) || {}).avg30;
+    const oneDayLine = num(avg30);
+    const W = 260, H = 120, pad = 10;
+    const maxY = Math.max(capacity, ...pts.map((p) => num(p.projected_stock))) * 1.05;
+    const xStep = (W - pad * 2) / Math.max(1, pts.length - 1);
+    const yOf = (v) => H - (v / maxY) * (H - 10);
+    const color = PRODUCT_COLOR[k];
+    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${pad + i * xStep},${yOf(num(p.projected_stock))}`).join(" ");
+    let svg = `<svg viewBox="0 0 ${W} ${H + 4}" width="100%" role="img" aria-label="${label} projected stock" style="max-height:140px">`;
+    svg += `<line x1="${pad}" x2="${W - pad}" y1="${yOf(capacity)}" y2="${yOf(capacity)}" stroke="var(--line)" stroke-dasharray="3,2"><title>Tank capacity ${lit(capacity)} L</title></line>`;
+    if (oneDayLine > 0) svg += `<line x1="${pad}" x2="${W - pad}" y1="${yOf(oneDayLine)}" y2="${yOf(oneDayLine)}" stroke="var(--signal)" stroke-dasharray="2,2" opacity="0.7"><title>1 day of sales</title></line>`;
+    svg += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="2"/>`;
+    pts.forEach((p, i) => {
+      svg += `<circle cx="${pad + i * xStep}" cy="${yOf(num(p.projected_stock))}" r="2.5" fill="${color}"><title>${dmy(p.day_date)}: ${lit(p.projected_stock)} L</title></circle>`;
+    });
+    svg += "</svg>";
+    return `<div><h3 style="font-size:14px;margin:0 0 6px">${label}</h3>${svg}</div>`;
+  });
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">${charts.join("")}</div>
+    <p class="hint">Dashed grey = tank capacity. Dashed red = one day of sales left.</p>`;
+}
+
 function build(root) {
   const today = iso(new Date());
   root.innerHTML = `
@@ -501,6 +618,7 @@ function build(root) {
       <h2 style="font-size:17px;margin-top:18px">Per-product status</h2>
       <div class="kpis" id="dbStockStatus"></div>
       <h2 style="font-size:17px;margin-top:18px">7-day projected stock</h2>
+      <div id="dbStockChart"></div>
       <div class="tscroll"><table id="dbStockSeries"></table></div>
     </section>
 
@@ -563,6 +681,7 @@ async function loadAll(root) {
   $(root, "dbProjections").innerHTML = projectionsHtml(to);
   $(root, "dbOrderSuggestion").innerHTML = orderSuggestionHtml();
   $(root, "dbStockStatus").innerHTML = stockStatusHtml();
+  $(root, "dbStockChart").innerHTML = projectedStockChartHtml();
   $(root, "dbStockSeries").innerHTML = projectedSeriesHtml();
   $(root, "dbCashBanking").innerHTML = cashBankingHtml(from, to);
   $(root, "dbDebtors").innerHTML = debtorsHtml(to);

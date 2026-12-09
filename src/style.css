@@ -2,6 +2,11 @@
   --paper:#F4F5F2; --card:#FFFFFF; --ink:#172027; --muted:#5B676D; --line:#D6DAD5;
   --petrol:#0F3B52; --petrol-2:#15506E; --canopy:#F2B705; --signal:#B8372B; --go:#2C7A4B;
   --field:#FBFBF9; --focus:#F2B705;
+  /* Fixed per-product chart colours (Phase 5, 5.10) — validated
+     colourblind-safe against both the light and dark chart surface,
+     so one set of values covers both themes. Never reassign per
+     chart: identity must stay the same everywhere a product appears. */
+  --prod-pms:#1B6FA8; --prod-ago:#B8860B; --prod-vp:#2C7A4B;
   box-sizing:border-box;
   padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
 }
