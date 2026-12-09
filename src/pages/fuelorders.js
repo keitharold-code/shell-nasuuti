@@ -9,6 +9,7 @@ import {
   listOpenFuelOrders, listUnmatchedDeliveries, listAllFuelOrders,
   addFuelOrder, updateFuelOrder, cancelFuelOrder, confirmFuelOrderMatch,
 } from "../lib/records.js";
+import { fetchLatestFuelMoney, addFuelMoneyEntry } from "../lib/dashboard.js";
 import { toast } from "../lib/toast.js";
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
@@ -71,6 +72,15 @@ function unmatchedTableHtml() {
 function build(root) {
   root.innerHTML = `
     <section class="block">
+      <h2>Fuel money <small>drives the Dashboard's target cover (5.4)</small></h2>
+      <p class="hint" style="margin-top:0">5 days' cover below UGX 250m, 6 days 250–300m, 8 days at 300m+. Pre-filled with the last figure entered.</p>
+      <div class="admin-grid">
+        <label class="f">Fuel money (UGX)<input type="number" step="any" inputmode="decimal" id="fm-amount"></label>
+      </div>
+      <button class="btn primary" id="saveFuelMoneyBtn">Save</button>
+    </section>
+
+    <section class="block">
       <h2>Order today</h2>
       <p class="hint" style="margin-top:0">A 5,000 L load per product block. Record it here the moment it's paid, so the matching below can find it once the truck arrives.</p>
       <div class="admin-grid">
@@ -113,6 +123,7 @@ function build(root) {
     if (orderId && deliveryId) onConfirmMatch(root, Number(orderId), Number(deliveryId));
   });
   $(root, "toggleAllBtn").addEventListener("click", () => onToggleAll(root));
+  $(root, "saveFuelMoneyBtn").addEventListener("click", () => onSaveFuelMoney(root));
 
   $(root, "fo-date").value = iso(new Date());
 }
@@ -123,6 +134,14 @@ async function loadAll(root) {
   } catch (err) {
     toast("Couldn't load fuel orders: " + (err.message || ""));
     return;
+  }
+  const fmEl = $(root, "fm-amount");
+  if (fmEl && document.activeElement !== fmEl && !fmEl.value) {
+    try {
+      fmEl.value = await fetchLatestFuelMoney();
+    } catch (err) {
+      toast("Couldn't load fuel money: " + (err.message || ""));
+    }
   }
   $(root, "openOrdersTable").innerHTML = openOrdersTableHtml();
   $(root, "unmatchedTable").innerHTML = unmatchedTableHtml();
@@ -204,6 +223,20 @@ async function onToggleAll(root) {
   $(root, "toggleAllBtn").textContent = showAll ? "Hide history" : "Show history";
   $(root, "allOrdersWrap").style.display = showAll ? "" : "none";
   if (showAll) await loadAll(root);
+}
+
+async function onSaveFuelMoney(root) {
+  const amount = $(root, "fm-amount").value;
+  if (!has(amount)) {
+    toast("Enter the fuel money figure.");
+    return;
+  }
+  try {
+    await addFuelMoneyEntry(num(amount));
+    toast("Fuel money saved.");
+  } catch (err) {
+    toast("Couldn't save: " + (err.message || ""));
+  }
 }
 
 export function renderFuelOrders(root) {

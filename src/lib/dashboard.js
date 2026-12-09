@@ -23,3 +23,36 @@ export async function fetchDashboardDays(from, to, includeProvisional) {
   if (error) throw error;
   return data ?? [];
 }
+
+// ---------------------------------------------------------------------------
+// 5.4 — stock status and today's order suggestion
+// ---------------------------------------------------------------------------
+
+export async function fetchStockStatus() {
+  const { data, error } = await supabase.rpc("fn_stock_status");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchOrderTodaySuggestion() {
+  const { data, error } = await supabase.rpc("fn_order_today_suggestion");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchProjectedStockSeries() {
+  const { data, error } = await supabase.rpc("fn_projected_stock_series");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchLatestFuelMoney() {
+  const { data, error } = await supabase.from("fuel_money_entries").select("amount").order("entered_at", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw error;
+  return data?.amount ?? 0;
+}
+
+export async function addFuelMoneyEntry(amount) {
+  const { error } = await supabase.from("fuel_money_entries").insert({ amount });
+  if (error) throw error;
+}

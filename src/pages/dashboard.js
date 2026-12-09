@@ -7,7 +7,10 @@
 
 import { PRODUCTS } from "../lib/calc.js";
 import { num, has, ugx, lit, dmy, iso, addDays } from "../lib/format.js";
-import { fetchDashboardHeader, fetchDashboardDays } from "../lib/dashboard.js";
+import {
+  fetchDashboardHeader, fetchDashboardDays,
+  fetchStockStatus, fetchOrderTodaySuggestion, fetchProjectedStockSeries,
+} from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
 import { toast } from "../lib/toast.js";
 
@@ -21,6 +24,9 @@ let header = null;
 let rows = [];
 let settings = null;
 let includeProvisional = false;
+let stockStatus = [];
+let orderSuggestion = [];
+let stockSeries = [];
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -185,6 +191,62 @@ function projectionsHtml(to) {
   `;
 }
 
+function stockStatusHtml() {
+  return stockStatus.map((s) => {
+    const label = s.product;
+    const cover = s.days_cover != null ? Number(s.days_cover).toFixed(1) + " d" : "—";
+    const stockLine = s.current_stock != null
+      ? `${lit(s.current_stock)} L${s.stock_is_provisional ? " (provisional, " + dmy(s.stock_date) + ")" : ""}`
+      : "No dip reading yet";
+    return `
+      <div class="kpi">
+        <span>${PRODUCT_LABEL[label] || label} — ${stockLine}</span>
+        <b class="num">${s.status_label || "—"}</b>
+        <span>Cover ${cover} · Ordered not delivered ${lit(s.ordered_not_delivered || 0)} L · Safe order by ${s.latest_safe_order_date ? dmy(s.latest_safe_order_date) : "—"}</span>
+      </div>
+    `;
+  }).join("");
+}
+
+function orderSuggestionHtml() {
+  if (!orderSuggestion.length) {
+    return `<div class="kpi hero"><span>Order today</span><b class="num">Nothing needed today</b></div>`;
+  }
+  const notToday = !orderSuggestion[0].is_order_day_today;
+  const banner = notToday
+    ? `<p class="hint" style="margin-top:0">No ordering today — next order day ${dmy(orderSuggestion[0].for_date)}. Suggestion below is for that date.</p>`
+    : "";
+  const cards = orderSuggestion.map((s) => `
+    <div class="kpi hero">
+      <span>${s.is_second_load ? "Second load — needs cash check" : "Order today"}</span>
+      <b class="num">${PRODUCT_LABEL[s.product] || s.product} ${lit(s.suggested_litres)} L</b>
+      <span>${s.reason}</span>
+    </div>
+  `).join("");
+  return banner + `<div class="kpis">${cards}</div>`;
+}
+
+function projectedSeriesHtml() {
+  const dates = [...new Set(stockSeries.map((p) => p.day_date))].sort();
+  if (!dates.length) return '<p class="hint">No projection available — a product needs both a dip reading and a 30-day sales average.</p>';
+  let h = "<thead><tr><th>Date</th>" + PRODUCTS.map((p) => `<th>${p.label}</th>`).join("") + "</tr></thead><tbody>";
+  dates.forEach((d) => {
+    h += `<tr style="cursor:default"><td>${dmy(d)}</td>`;
+    PRODUCTS.forEach(({ k }) => {
+      const pt = stockSeries.find((p) => p.day_date === d && p.product === k);
+      if (!pt) { h += "<td>—</td>"; return; }
+      const pct = Math.max(0, Math.min(100, num(pt.pct_of_capacity)));
+      const low = num(pt.projected_stock) <= 0;
+      h += `<td><div style="position:relative;background:var(--field);border-radius:4px;height:18px;min-width:120px">
+        <div style="position:absolute;inset:0;width:${pct}%;background:${low ? "var(--signal)" : "var(--canopy)"};border-radius:4px"></div>
+        <span style="position:relative;font-size:12px;padding:0 6px;line-height:18px">${lit(pt.projected_stock)} L (${pct.toFixed(0)}%)</span>
+      </div></td>`;
+    });
+    h += "</tr>";
+  });
+  return h + "</tbody>";
+}
+
 function build(root) {
   const today = iso(new Date());
   root.innerHTML = `
@@ -203,6 +265,15 @@ function build(root) {
 
     <section class="block" id="dbPerformance"></section>
     <section class="block" id="dbProjections"></section>
+
+    <section class="block">
+      <h2>Stock &amp; today's order</h2>
+      <div id="dbOrderSuggestion"></div>
+      <h2 style="font-size:17px;margin-top:18px">Per-product status</h2>
+      <div class="kpis" id="dbStockStatus"></div>
+      <h2 style="font-size:17px;margin-top:18px">7-day projected stock</h2>
+      <div class="tscroll"><table id="dbStockSeries"></table></div>
+    </section>
   `;
 
   $(root, "db-from").value = monthStart(today);
@@ -220,10 +291,13 @@ async function loadAll(root) {
   const to = $(root, "db-to").value;
   if (!from || !to) return;
   try {
-    [header, rows, settings] = await Promise.all([
+    [header, rows, settings, stockStatus, orderSuggestion, stockSeries] = await Promise.all([
       fetchDashboardHeader(),
       fetchDashboardDays(from, to, includeProvisional),
       settings || fetchRecordsSettings(),
+      fetchStockStatus(),
+      fetchOrderTodaySuggestion(),
+      fetchProjectedStockSeries(),
     ]);
   } catch (err) {
     toast("Couldn't load the dashboard: " + (err.message || ""));
@@ -232,6 +306,9 @@ async function loadAll(root) {
   $(root, "dbHeader").innerHTML = headerHtml();
   $(root, "dbPerformance").innerHTML = performanceHtml(from, to);
   $(root, "dbProjections").innerHTML = projectionsHtml(to);
+  $(root, "dbOrderSuggestion").innerHTML = orderSuggestionHtml();
+  $(root, "dbStockStatus").innerHTML = stockStatusHtml();
+  $(root, "dbStockSeries").innerHTML = projectedSeriesHtml();
 }
 
 export function renderDashboard(root) {
