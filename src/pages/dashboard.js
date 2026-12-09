@@ -12,6 +12,7 @@ import {
   fetchStockStatus, fetchOrderTodaySuggestion, fetchProjectedStockSeries,
   fetchCashDays, fetchWendiSummary, fetchDebtors, fetchKayungaBilling,
   fetchStockVarianceSummary, fetchDeliveryShortfallClaims, fetchTopLossDays,
+  fetchDataHealthDays, fetchTimelinessSummary, fetchRecallsAndReturns,
 } from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
 import { getState } from "../lib/store.js";
@@ -38,6 +39,9 @@ let kayungaBilling = null;
 let stockVariance = [];
 let deliveryShortfalls = [];
 let topLossDays = [];
+let healthDays = [];
+let timeliness = null;
+let recallsReturns = [];
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -428,6 +432,50 @@ function nonFuelHtml() {
   `;
 }
 
+const RECALL_RETURN_LABEL = {
+  manager_recalled: "Manager recalled",
+  cashier_recalled: "Cashier recalled",
+  director_returned_to_manager: "Director returned to manager",
+  director_returned_to_cashier: "Director returned to cashier",
+  director_reopened_to_manager: "Director reopened (manager)",
+  director_reopened_to_cashier: "Director reopened (cashier)",
+};
+
+function dataHealthHtml(from, to) {
+  const dayRows = healthDays.map((d) => `
+    <tr style="cursor:default${d.exceptions_count > 0 ? ";background:#fff3e0" : ""}">
+      <td>${dmy(d.trading_date)}</td><td>${d.manager_status}</td><td>${d.cashier_status}</td>
+      <td>${STATUS_LABEL[d.day_status] || d.day_status}</td><td>${d.exceptions_count}</td>
+      <td>${d.has_been_returned ? "Yes" : ""}</td>
+    </tr>
+  `).join("");
+
+  const t = timeliness || {};
+  const counts = {};
+  recallsReturns.forEach((e) => { counts[e.action] = (counts[e.action] || 0) + 1; });
+  const countsHtml = Object.entries(counts).map(([action, n]) => `<li>${RECALL_RETURN_LABEL[action] || action}: ${n}</li>`).join("");
+  const reasonsHtml = recallsReturns.map((e) => `<tr style="cursor:default"><td>${dmy(e.occurred_at.slice(0, 10))}</td><td>${RECALL_RETURN_LABEL[e.action] || e.action}</td><td>${dmy(e.trading_date)}</td><td>${e.reason}</td></tr>`).join("");
+
+  return `
+    <h2>Data health <small>${dmy(from)} – ${dmy(to)}</small></h2>
+    <div class="kpis">
+      <div class="kpi"><span>Manager on-time %</span><b class="num">${t.manager_on_time_pct != null ? Number(t.manager_on_time_pct).toFixed(0) + "%" : "—"}</b><span>${t.manager_submitted_count ?? 0} submitted</span></div>
+      <div class="kpi"><span>Cashier on-time %</span><b class="num">${t.cashier_on_time_pct != null ? Number(t.cashier_on_time_pct).toFixed(0) + "%" : "—"}</b><span>${t.cashier_submitted_count ?? 0} submitted</span></div>
+      <div class="kpi"><span>Recalls &amp; returns</span><b class="num">${recallsReturns.length}</b></div>
+    </div>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Date</th><th>Manager</th><th>Cashier</th><th>Day status</th><th>Exceptions</th><th>Ever returned</th></tr></thead>
+      <tbody>${dayRows || '<tr><td colspan="6" class="empty">No days in range.</td></tr>'}</tbody></table>
+    </div>
+    <h2 style="font-size:17px">Recalls &amp; returns this range</h2>
+    <ul>${countsHtml || "<li>None.</li>"}</ul>
+    <div class="tscroll">
+      <table><thead><tr><th>When</th><th>Action</th><th>Trading date</th><th>Reason</th></tr></thead>
+      <tbody>${reasonsHtml || '<tr><td colspan="4" class="empty">None in range.</td></tr>'}</tbody></table>
+    </div>
+  `;
+}
+
 function build(root) {
   const today = iso(new Date());
   root.innerHTML = `
@@ -460,6 +508,7 @@ function build(root) {
     <section class="block" id="dbDebtors"></section>
     <section class="block" id="dbStockVariance"></section>
     <section class="block" id="dbNonFuel"></section>
+    <section class="block" id="dbDataHealth"></section>
   `;
 
   $(root, "db-from").value = monthStart(today);
@@ -477,7 +526,7 @@ async function loadAll(root) {
   const to = $(root, "db-to").value;
   if (!from || !to) return;
   try {
-    [header, rows, settings, stockStatus, orderSuggestion, stockSeries, cashDays, wendiSummary, debtors, kayungaBilling, stockVariance, deliveryShortfalls, topLossDays] = await Promise.all([
+    [header, rows, settings, stockStatus, orderSuggestion, stockSeries, cashDays, wendiSummary, debtors, kayungaBilling, stockVariance, deliveryShortfalls, topLossDays, healthDays, timeliness, recallsReturns] = await Promise.all([
       fetchDashboardHeader(),
       fetchDashboardDays(from, to, includeProvisional),
       settings || fetchRecordsSettings(),
@@ -491,6 +540,9 @@ async function loadAll(root) {
       fetchStockVarianceSummary(from, to),
       fetchDeliveryShortfallClaims(from, to),
       fetchTopLossDays(from, to, 5),
+      fetchDataHealthDays(from, to),
+      fetchTimelinessSummary(from, to),
+      fetchRecallsAndReturns(from, to),
     ]);
   } catch (err) {
     toast("Couldn't load the dashboard: " + (err.message || ""));
@@ -516,6 +568,7 @@ async function loadAll(root) {
   $(root, "dbDebtors").innerHTML = debtorsHtml(to);
   $(root, "dbStockVariance").innerHTML = stockVarianceHtml(from, to);
   $(root, "dbNonFuel").innerHTML = nonFuelHtml();
+  $(root, "dbDataHealth").innerHTML = dataHealthHtml(from, to);
 }
 
 export function renderDashboard(root) {

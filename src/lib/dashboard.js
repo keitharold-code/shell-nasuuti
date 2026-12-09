@@ -110,3 +110,25 @@ export async function fetchTopLossDays(from, to, limit = 5) {
   if (error) throw error;
   return data ?? [];
 }
+
+// ---------------------------------------------------------------------------
+// 5.9 — data health
+// ---------------------------------------------------------------------------
+
+export async function fetchDataHealthDays(from, to) {
+  const { data, error } = await supabase.rpc("fn_data_health_days", { p_from: from, p_to: to });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchTimelinessSummary(from, to) {
+  const { data, error } = await supabase.rpc("fn_timeliness_summary", { p_from: from, p_to: to });
+  if (error) throw error;
+  return Array.isArray(data) ? data[0] : data;
+}
+
+export async function fetchRecallsAndReturns(from, to) {
+  const { data, error } = await supabase.rpc("fn_recalls_and_returns", { p_from: from, p_to: to });
+  if (error) throw error;
+  return data ?? [];
+}
