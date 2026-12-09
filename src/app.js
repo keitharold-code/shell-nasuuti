@@ -8,6 +8,7 @@ import { renderAudit } from "./pages/audit.js";
 import { renderManager } from "./pages/manager.js";
 import { renderCashier } from "./pages/cashier.js";
 import { renderRecords } from "./pages/records.js";
+import { renderFuelOrders } from "./pages/fuelorders.js";
 
 // Manager/cashier are role-exclusive: the Records workflow is their
 // whole job, so they see only their one tab, not Phase 1's admin/entry/
@@ -18,6 +19,7 @@ const TABS = [
   { id: "entry", label: "Daily entry", roles: ["admin", "entry", "viewer"] },
   { id: "reports", label: "Reports", roles: ["admin", "entry", "viewer"] },
   { id: "records", label: "Records", roles: ["admin"] },
+  { id: "fuelorders", label: "Fuel orders", roles: ["admin"] },
   { id: "admin", label: "Admin", roles: ["admin"] },
   { id: "audit", label: "Audit log", roles: ["admin"] },
   { id: "manager", label: "Daily Operations", roles: ["manager"] },
@@ -140,6 +142,7 @@ function renderTab(root, tab) {
   else if (tab === "admin") renderAdmin(content);
   else if (tab === "audit") renderAudit(content);
   else if (tab === "records") renderRecords(content);
+  else if (tab === "fuelorders") renderFuelOrders(content);
   else if (tab === "manager") renderManager(content);
   else if (tab === "cashier") renderCashier(content);
 }

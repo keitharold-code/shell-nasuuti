@@ -490,3 +490,45 @@ export async function saveRecordsSettings(patch) {
   const { error } = await supabase.from("settings").update(patch).eq("id", 1);
   if (error) throw error;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4 — fuel orders and delivery matching
+// ---------------------------------------------------------------------------
+
+export async function listOpenFuelOrders() {
+  const { data, error } = await supabase.rpc("fn_open_fuel_orders");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function listUnmatchedDeliveries() {
+  const { data, error } = await supabase.rpc("fn_unmatched_deliveries");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function listAllFuelOrders() {
+  const { data, error } = await supabase.from("fuel_orders").select("*").order("order_date", { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function addFuelOrder(row) {
+  const { error } = await supabase.from("fuel_orders").insert(row);
+  if (error) throw error;
+}
+
+export async function updateFuelOrder(id, patch) {
+  const { error } = await supabase.from("fuel_orders").update(patch).eq("id", id);
+  if (error) throw error;
+}
+
+export async function cancelFuelOrder(id) {
+  const { error } = await supabase.from("fuel_orders").update({ status: "cancelled" }).eq("id", id);
+  if (error) throw error;
+}
+
+export async function confirmFuelOrderMatch(orderId, deliveryId) {
+  const { error } = await supabase.rpc("confirm_fuel_order_match", { p_order_id: orderId, p_delivery_id: deliveryId });
+  if (error) throw error;
+}
