@@ -1,0 +1,244 @@
+// Phase 5 — Director dashboard. First slice: the approved/provisional
+// data basis and date range (shared by every section below), 5.1
+// (header), 5.2 (performance MTD) and 5.3 (projections). Every number
+// here comes from fn_dashboard_days()/fn_dashboard_header() — see
+// lib/dashboard.js's header note on why that's the one calculation
+// module this screen reads, same as the GP report.
+
+import { PRODUCTS } from "../lib/calc.js";
+import { num, has, ugx, lit, dmy, iso, addDays } from "../lib/format.js";
+import { fetchDashboardHeader, fetchDashboardDays } from "../lib/dashboard.js";
+import { fetchRecordsSettings } from "../lib/records.js";
+import { toast } from "../lib/toast.js";
+
+const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
+const STATUS_LABEL = {
+  OPEN: "Open", MANAGER_SUBMITTED: "With cashier", CASHIER_SUBMITTED: "Awaiting approval",
+  APPROVED: "Approved", RETURNED: "Returned to manager", RETURNED_TO_CASHIER: "Returned to cashier",
+};
+
+let header = null;
+let rows = [];
+let settings = null;
+let includeProvisional = false;
+
+function $(root, id) {
+  return root.querySelector("#" + id);
+}
+
+function daysInMonth(dateStr) {
+  const [y, m] = dateStr.split("-").map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+function dayOfMonth(dateStr) {
+  return Number(dateStr.split("-")[2]);
+}
+
+function monthStart(dateStr) {
+  return dateStr.slice(0, 8) + "01";
+}
+
+function sum(list, pick) {
+  return list.reduce((s, r) => s + num(pick(r)), 0);
+}
+
+function pct(part, whole) {
+  return whole ? (part / whole) * 100 : 0;
+}
+
+function fmtPct(p) {
+  return (p >= 0 ? "+" : "") + p.toFixed(1) + "%";
+}
+
+function headerHtml() {
+  if (!header) return "";
+  const yLitres = PRODUCTS.map(({ k, label }) => {
+    const y = num(header["yesterday_litres_" + k.toLowerCase()]);
+    const a = num(header["avg30_litres_" + k.toLowerCase()]);
+    const diff = a ? pct(y - a, a) : 0;
+    return `<div class="kpi"><span>${label} yesterday</span><b class="num">${lit(y)} L</b><span>30-day avg ${lit(a)} L (${fmtPct(diff)})</span></div>`;
+  }).join("");
+  const prices = PRODUCTS.map(({ k, label }) => {
+    const price = num(header[k.toLowerCase() + "_price"]);
+    const margin = num(header[k.toLowerCase() + "_margin"]);
+    return `<div class="kpi"><span>${label} price / margin today</span><b class="num">${ugx(price)}</b><span>margin ${ugx(margin)}/L</span></div>`;
+  }).join("");
+  return `
+    <div class="kpis">
+      <div class="kpi hero"><span>Latest trading day</span><b class="num">${header.latest_trading_date ? dmy(header.latest_trading_date) : "—"}</b><span>${STATUS_LABEL[header.latest_status] || header.latest_status || "No data"}</span></div>
+      ${yLitres}
+      ${prices}
+      <div class="kpi"><span>Awaiting approval</span><b class="num">${header.days_awaiting_approval ?? 0}</b></div>
+      <div class="kpi"><span>Returned</span><b class="num">${header.days_returned ?? 0}</b></div>
+      <div class="kpi"><span>No entry yet (30d)</span><b class="num">${header.days_no_entry ?? 0}</b></div>
+      <div class="kpi"><span>Open exceptions</span><b class="num">${header.open_exceptions ?? 0}</b></div>
+    </div>
+  `;
+}
+
+function performanceHtml(from, to) {
+  const litresByProduct = {};
+  PRODUCTS.forEach(({ k }) => { litresByProduct[k] = sum(rows, (r) => r["litres_" + k.toLowerCase()]); });
+  const litresTotal = sum(rows, (r) => r.litres_total);
+
+  const dim = daysInMonth(to);
+  const dom = dayOfMonth(to);
+  const vivoTarget = num(settings?.vivo_target_litres_month ?? 155000) * (dom / dim);
+  const internalTarget = num(settings?.internal_target_litres_month ?? 200000) * (dom / dim);
+
+  const forecourt = sum(rows, (r) => r.forecourt_sales);
+  const shop = sum(rows, (r) => r.shop_sales);
+  const lpgSales = sum(rows, (r) => r.lpg_sales);
+  const lubes = sum(rows, (r) => r.lubes_sales);
+  const filters = sum(rows, (r) => r.filters_sales);
+
+  const fuelGp = sum(rows, (r) => r.fuel_gp);
+  const nfGp = sum(rows, (r) => r.nf_gp);
+  const totalGp = sum(rows, (r) => r.total_gp);
+  const netProfit = sum(rows, (r) => r.net_profit);
+
+  const gpPerLitre = PRODUCTS.map(({ k, label }) => {
+    const gp = sum(rows, (r) => r["fuel_gp_" + k.toLowerCase()]);
+    const l = litresByProduct[k];
+    return `<div class="kpi"><span>${label} GP/L</span><b class="num">${ugx(l ? gp / l : 0)}</b></div>`;
+  }).join("");
+
+  const targetRow = (label, target) => {
+    const variance = litresTotal - target;
+    return `<tr><td>${label}</td><td>${lit(target)} L</td><td>${lit(variance)} L</td><td>${fmtPct(pct(variance, target))}</td></tr>`;
+  };
+
+  return `
+    <h2>Performance <small>${dmy(from)} – ${dmy(to)}</small></h2>
+    <div class="kpis">
+      ${PRODUCTS.map(({ k, label }) => `<div class="kpi"><span>${label} litres</span><b class="num">${lit(litresByProduct[k])} L</b></div>`).join("")}
+      <div class="kpi hero"><span>Total litres</span><b class="num">${lit(litresTotal)} L</b></div>
+    </div>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Target</th><th>Pro-rated to date</th><th>Variance</th><th>%</th></tr></thead><tbody>
+        ${targetRow("Vivo (155,000/mo)", vivoTarget)}
+        ${targetRow("Internal (200,000/mo)", internalTarget)}
+      </tbody></table>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Forecourt revenue</span><b class="num">${ugx(forecourt)}</b></div>
+      <div class="kpi"><span>Shop</span><b class="num">${ugx(shop)}</b></div>
+      <div class="kpi"><span>LPG</span><b class="num">${ugx(lpgSales)}</b></div>
+      <div class="kpi"><span>Lubes</span><b class="num">${ugx(lubes)}</b></div>
+      <div class="kpi"><span>Filters</span><b class="num">${ugx(filters)}</b></div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><span>Fuel GP</span><b class="num">${ugx(fuelGp)}</b></div>
+      <div class="kpi"><span>Non-fuel GP</span><b class="num">${ugx(nfGp)}</b></div>
+      <div class="kpi hero"><span>Total GP</span><b class="num">${ugx(totalGp)}</b></div>
+      <div class="kpi hero"><span>Net profit</span><b class="num">${ugx(netProfit)}</b></div>
+      ${gpPerLitre}
+    </div>
+  `;
+}
+
+function projectionsHtml(to) {
+  const dim = daysInMonth(to);
+  const dom = dayOfMonth(to);
+  const remaining = Math.max(dim - dom, 0);
+
+  const litresTotal = sum(rows, (r) => r.litres_total);
+  const totalGp = sum(rows, (r) => r.total_gp);
+  const netProfit = sum(rows, (r) => r.net_profit);
+
+  const runRate = (mtd) => (dom ? (mtd / dom) * dim : 0);
+
+  const sorted = [...rows].sort((a, b) => (a.trading_date < b.trading_date ? -1 : 1));
+  const last7 = sorted.slice(-7);
+  const avgDaily = (pick) => (last7.length ? sum(last7, pick) / last7.length : 0);
+  const trend = (mtd, pick) => mtd + avgDaily(pick) * remaining;
+
+  const litresRunRate = runRate(litresTotal);
+  const litresTrend = trend(litresTotal, (r) => r.litres_total);
+  const gpRunRate = runRate(totalGp);
+  const gpTrend = trend(totalGp, (r) => r.total_gp);
+  const npRunRate = runRate(netProfit);
+  const npTrend = trend(netProfit, (r) => r.net_profit);
+
+  const vivoTarget = num(settings?.vivo_target_litres_month ?? 155000);
+  const internalTarget = num(settings?.internal_target_litres_month ?? 200000);
+
+  const neededPerDay = (target) => (remaining ? Math.max(target - litresTotal, 0) / remaining : 0);
+
+  return `
+    <h2>Month-end projections</h2>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th></th><th>Run-rate</th><th>Recent trend (7d)</th></tr></thead><tbody>
+        <tr><td>Litres</td><td>${lit(litresRunRate)} L</td><td>${lit(litresTrend)} L</td></tr>
+        <tr><td>Total GP</td><td>${ugx(gpRunRate)}</td><td>${ugx(gpTrend)}</td></tr>
+        <tr><td>Net profit</td><td>${ugx(npRunRate)}</td><td>${ugx(npTrend)}</td></tr>
+      </tbody></table>
+    </div>
+    <div class="tscroll" style="margin-bottom:14px">
+      <table><thead><tr><th>Target</th><th>Run-rate gap</th><th>Trend gap</th><th>L/day needed, rest of month</th></tr></thead><tbody>
+        <tr><td>Vivo 155,000</td><td>${lit(litresRunRate - vivoTarget)} L</td><td>${lit(litresTrend - vivoTarget)} L</td><td>${lit(neededPerDay(vivoTarget))} L</td></tr>
+        <tr><td>Internal 200,000</td><td>${lit(litresRunRate - internalTarget)} L</td><td>${lit(litresTrend - internalTarget)} L</td><td>${lit(neededPerDay(internalTarget))} L</td></tr>
+      </tbody></table>
+    </div>
+    <p class="hint" style="margin-top:0">Run-rate is this range's daily average × days in the month. Recent trend uses the last ${last7.length} day(s)' average for the days still remaining (${remaining}), added to what's already in for this range.</p>
+  `;
+}
+
+function build(root) {
+  const today = iso(new Date());
+  root.innerHTML = `
+    <section class="block">
+      <h2>Dashboard</h2>
+      <div class="admin-grid">
+        <label class="f">From<input type="date" id="db-from"></label>
+        <label class="f">To<input type="date" id="db-to"></label>
+        <label class="f" style="flex-direction:row;align-items:center;gap:8px;display:flex">
+          <input type="checkbox" id="db-provisional" style="width:auto">
+          Include submitted, not yet approved
+        </label>
+      </div>
+      <div id="dbHeader"></div>
+    </section>
+
+    <section class="block" id="dbPerformance"></section>
+    <section class="block" id="dbProjections"></section>
+  `;
+
+  $(root, "db-from").value = monthStart(today);
+  $(root, "db-to").value = today;
+  $(root, "db-from").addEventListener("change", () => loadAll(root));
+  $(root, "db-to").addEventListener("change", () => loadAll(root));
+  $(root, "db-provisional").addEventListener("change", (e) => {
+    includeProvisional = e.target.checked;
+    loadAll(root);
+  });
+}
+
+async function loadAll(root) {
+  const from = $(root, "db-from").value;
+  const to = $(root, "db-to").value;
+  if (!from || !to) return;
+  try {
+    [header, rows, settings] = await Promise.all([
+      fetchDashboardHeader(),
+      fetchDashboardDays(from, to, includeProvisional),
+      settings || fetchRecordsSettings(),
+    ]);
+  } catch (err) {
+    toast("Couldn't load the dashboard: " + (err.message || ""));
+    return;
+  }
+  $(root, "dbHeader").innerHTML = headerHtml();
+  $(root, "dbPerformance").innerHTML = performanceHtml(from, to);
+  $(root, "dbProjections").innerHTML = projectionsHtml(to);
+}
+
+export function renderDashboard(root) {
+  const needsBuild = root.dataset.activePage !== "dashboard" || !root.querySelector("#dbHeader");
+  if (needsBuild) {
+    build(root);
+    root.dataset.activePage = "dashboard";
+  }
+  loadAll(root);
+}

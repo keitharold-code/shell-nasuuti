@@ -344,6 +344,12 @@ function build(root) {
         <label class="f">Merchant fee %<input type="number" step="any" id="rs-wendiFee"></label>
         <label class="f">Settlement days<input type="number" step="1" min="0" id="rs-wendiDays"></label>
       </div>
+
+      <h2 style="font-size:17px;margin-top:18px">Dashboard monthly targets <small>litres</small></h2>
+      <div class="admin-grid">
+        <label class="f">Vivo target (L/month)<input type="number" step="any" id="rs-vivoTarget"></label>
+        <label class="f">Internal target (L/month)<input type="number" step="any" id="rs-internalTarget"></label>
+      </div>
       <button class="btn primary" id="saveRecordsSettingsBtn">Save Records settings</button>
     </section>
 
@@ -758,7 +764,7 @@ async function loadRecordsAdmin(root) {
   const RS_IDS = [
     "rs-mgrDeadline", "rs-cshDeadline", "rs-goLive",
     "rs-ceilPms", "rs-ceilAgo", "rs-ceilVp", "rs-nozMult", "rs-devPct", "rs-stockPct", "rs-cashThresh",
-    "rs-wendiFee", "rs-wendiDays",
+    "rs-wendiFee", "rs-wendiDays", "rs-vivoTarget", "rs-internalTarget",
   ];
   const active = document.activeElement;
   if (!(root.contains(active) && RS_IDS.includes(active.id))) {
@@ -774,6 +780,8 @@ async function loadRecordsAdmin(root) {
     $(root, "rs-cashThresh").value = recordsSettings?.cash_over_short_threshold ?? 50000;
     $(root, "rs-wendiFee").value = recordsSettings?.wendi_fee_pct ?? 0;
     $(root, "rs-wendiDays").value = recordsSettings?.wendi_settlement_days ?? 2;
+    $(root, "rs-vivoTarget").value = recordsSettings?.vivo_target_litres_month ?? 155000;
+    $(root, "rs-internalTarget").value = recordsSettings?.internal_target_litres_month ?? 200000;
   }
   $(root, "standinsTable").innerHTML = standinsTableHtml();
   $(root, "si-user").innerHTML = profilesForStandins
@@ -797,6 +805,8 @@ async function onSaveRecordsSettings(root) {
       cash_over_short_threshold: num($(root, "rs-cashThresh").value || 50000),
       wendi_fee_pct: num($(root, "rs-wendiFee").value || 0),
       wendi_settlement_days: num($(root, "rs-wendiDays").value || 2),
+      vivo_target_litres_month: num($(root, "rs-vivoTarget").value || 155000),
+      internal_target_litres_month: num($(root, "rs-internalTarget").value || 200000),
     });
     toast("Records settings saved.");
     loadRecordsAdmin(root);

@@ -1,0 +1,25 @@
+// Phase 5 — Director dashboard data access. Kept separate from
+// records.js/data.js, same reasoning as those two already being split
+// by concern: this reads fn_dashboard_days()/fn_dashboard_header(),
+// the two functions that are themselves the single calculation module
+// behind every number this screen shows (approved days straight from
+// v_daily_report, provisional days from fn_provisional_day_summary())
+// — ground rule 4, "same numbers everywhere".
+
+import { supabase } from "./supabase.js";
+
+export async function fetchDashboardHeader() {
+  const { data, error } = await supabase.rpc("fn_dashboard_header");
+  if (error) throw error;
+  return Array.isArray(data) ? data[0] : data;
+}
+
+export async function fetchDashboardDays(from, to, includeProvisional) {
+  const { data, error } = await supabase.rpc("fn_dashboard_days", {
+    p_from: from,
+    p_to: to,
+    p_include_provisional: !!includeProvisional,
+  });
+  if (error) throw error;
+  return data ?? [];
+}

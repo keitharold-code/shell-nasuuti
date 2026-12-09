@@ -9,16 +9,23 @@ import { renderManager } from "./pages/manager.js";
 import { renderCashier } from "./pages/cashier.js";
 import { renderRecords } from "./pages/records.js";
 import { renderFuelOrders } from "./pages/fuelorders.js";
+import { renderDashboard } from "./pages/dashboard.js";
 
 // Manager/cashier are role-exclusive: the Records workflow is their
 // whole job, so they see only their one tab, not Phase 1's admin/entry/
 // viewer tabs (which RLS already blocks them from reading anyway —
 // this just keeps the nav honest about that rather than showing a tab
 // that would load empty).
+// "dashboard" is listed first so visibleTabs()[0] — defaultTabFor()'s
+// landing-page pick — resolves to it for admin, per spec 5: "When a
+// director logs in, they land on Dashboard, not daily entry screens."
+// It has no effect on entry/viewer, who don't carry that role and so
+// still land on the next match, "entry", same as before this phase.
 const TABS = [
+  { id: "dashboard", label: "Dashboard", roles: ["admin"] },
   { id: "entry", label: "Daily entry", roles: ["admin", "entry", "viewer"] },
   { id: "reports", label: "Reports", roles: ["admin", "entry", "viewer"] },
-  { id: "records", label: "Records", roles: ["admin"] },
+  { id: "records", label: "Days", roles: ["admin"] },
   { id: "fuelorders", label: "Fuel orders", roles: ["admin"] },
   { id: "admin", label: "Admin", roles: ["admin"] },
   { id: "audit", label: "Audit log", roles: ["admin"] },
@@ -137,7 +144,8 @@ function renderTab(root, tab) {
     return;
   }
   syncNavSelection(root, tab);
-  if (tab === "entry") renderEntry(content);
+  if (tab === "dashboard") renderDashboard(content);
+  else if (tab === "entry") renderEntry(content);
   else if (tab === "reports") renderReports(content);
   else if (tab === "admin") renderAdmin(content);
   else if (tab === "audit") renderAudit(content);

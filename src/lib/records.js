@@ -478,7 +478,8 @@ export async function fetchRecordsSettings() {
       records_go_live_date, manager_deadline_time, cashier_deadline_time,
       meter_ceiling_pms, meter_ceiling_ago, meter_ceiling_vp, unusual_nozzle_multiplier,
       delivery_variance_pct, stock_variance_pct, cash_over_short_threshold,
-      wendi_fee_pct, wendi_settlement_days
+      wendi_fee_pct, wendi_settlement_days,
+      vivo_target_litres_month, internal_target_litres_month
     `)
     .eq("id", 1)
     .maybeSingle();
