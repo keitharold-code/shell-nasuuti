@@ -42,6 +42,7 @@ let topLossDays = [];
 let healthDays = [];
 let timeliness = null;
 let recallsReturns = [];
+let nonFuel = [];
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -412,10 +413,10 @@ function stockVarianceHtml(from, to) {
   `;
 }
 
-function nonFuelHtml() {
+function computeNonFuelBreakdown() {
   const CATS = [["shop", "Shop"], ["lpg", "LPG"], ["lubes", "Lubes"], ["filters", "Filters"]];
   const globalSettings = getState().settings || {};
-  const catRows = CATS.map(([key, label]) => {
+  return CATS.map(([key, label]) => {
     let sales = 0, gp = 0, restock = 0;
     rows.forEach((r) => {
       const s = num(r[key + "_sales"]);
@@ -427,6 +428,10 @@ function nonFuelHtml() {
     });
     return { label, sales, gp, restock };
   });
+}
+
+function nonFuelHtml() {
+  const catRows = nonFuel;
   const rowsHtml = catRows.map((c) => `<tr style="cursor:default"><td>${c.label}</td><td>${ugx(c.sales)}</td><td>${ugx(c.gp)}</td><td>${ugx(c.restock)}</td></tr>`).join("");
   return `
     <h2>Non-fuel</h2>
@@ -606,6 +611,7 @@ function build(root) {
           Include submitted, not yet approved
         </label>
       </div>
+      <button class="btn primary" id="exportPdfBtn">Download dashboard (PDF)</button>
       <div id="dbHeader"></div>
     </section>
 
@@ -637,6 +643,7 @@ function build(root) {
     includeProvisional = e.target.checked;
     loadAll(root);
   });
+  $(root, "exportPdfBtn").addEventListener("click", () => onExportPdf(root));
 }
 
 async function loadAll(root) {
@@ -686,8 +693,27 @@ async function loadAll(root) {
   $(root, "dbCashBanking").innerHTML = cashBankingHtml(from, to);
   $(root, "dbDebtors").innerHTML = debtorsHtml(to);
   $(root, "dbStockVariance").innerHTML = stockVarianceHtml(from, to);
+  nonFuel = computeNonFuelBreakdown();
   $(root, "dbNonFuel").innerHTML = nonFuelHtml();
   $(root, "dbDataHealth").innerHTML = dataHealthHtml(from, to);
+}
+
+async function onExportPdf(root) {
+  const from = $(root, "db-from").value;
+  const to = $(root, "db-to").value;
+  if (!rows.length && !cashDays.length) {
+    toast("Nothing loaded yet to export.");
+    return;
+  }
+  try {
+    const { exportDashboardPdf } = await import("../exports/dashboardPdf.js");
+    exportDashboardPdf(
+      { header, rows, settings, includeProvisional, stockStatus, orderSuggestion, cashDays, wendiSummary, unbankedToDate, debtors, kayungaBilling, stockVariance, deliveryShortfalls, topLossDays, nonFuel, healthDays, timeliness, recallsReturns },
+      from, to
+    );
+  } catch (err) {
+    toast("Couldn't export the PDF: " + (err.message || ""));
+  }
 }
 
 export function renderDashboard(root) {
