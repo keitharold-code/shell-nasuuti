@@ -16,6 +16,8 @@ import {
 } from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
 import { getState } from "../lib/store.js";
+import { fetchCorrectionsStatus } from "../lib/corrections.js";
+import { goToRecordsDay } from "../lib/nav.js";
 import { toast } from "../lib/toast.js";
 
 const PRODUCT_LABEL = Object.fromEntries(PRODUCTS.map((p) => [p.k, p.label]));
@@ -43,6 +45,8 @@ let healthDays = [];
 let timeliness = null;
 let recallsReturns = [];
 let nonFuel = [];
+let corrections = [];
+let showResolvedCorrections = false;
 
 function $(root, id) {
   return root.querySelector("#" + id);
@@ -71,6 +75,34 @@ function pct(part, whole) {
 
 function fmtPct(p) {
   return (p >= 0 ? "+" : "") + p.toFixed(1) + "%";
+}
+
+function correctionsHtml() {
+  const unresolved = corrections.filter((c) => !c.resolved);
+  const resolved = corrections.filter((c) => c.resolved);
+  const shown = showResolvedCorrections ? corrections : unresolved;
+
+  const itemHtml = (c) => {
+    const dateLinks = c.dates.map((d) => `<button class="linklike" data-goto="${d}">${dmy(d)}</button>`).join(", ");
+    return `
+      <div class="kpi" style="border-left:3px solid ${c.resolved ? "var(--go)" : "var(--signal)"}">
+        <span>${c.resolved ? "Resolved" : "Needs correction"}</span>
+        <b class="num" style="font-size:16px">${c.title}</b>
+        <span>${c.detail}</span>
+        <span>${dateLinks}</span>
+      </div>
+    `;
+  };
+
+  return `
+    <h2>Corrections needed <small>${unresolved.length} open, ${resolved.length} resolved</small></h2>
+    <p class="hint" style="margin-top:0">From the Nov/Dec 2026 audits. Nothing here is auto-fixed — a director corrects the day itself (Reopen → edit → re-approve); this list clears an item on its own once every date it names has been re-approved.</p>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-bottom:10px">
+      <input type="checkbox" id="showResolvedCorrections" style="width:auto" ${showResolvedCorrections ? "checked" : ""}>
+      Show resolved items too
+    </label>
+    <div class="kpis">${shown.map(itemHtml).join("") || '<div class="kpi"><span>All clear — nothing open.</span></div>'}</div>
+  `;
 }
 
 function headerHtml() {
@@ -615,6 +647,8 @@ function build(root) {
       <div id="dbHeader"></div>
     </section>
 
+    <section class="block" id="dbCorrections"></section>
+
     <section class="block" id="dbPerformance"></section>
     <section class="block" id="dbProjections"></section>
 
@@ -644,6 +678,28 @@ function build(root) {
     loadAll(root);
   });
   $(root, "exportPdfBtn").addEventListener("click", () => onExportPdf(root));
+
+  $(root, "dbCorrections").addEventListener("click", (e) => {
+    const date = e.target.dataset.goto;
+    if (date) goToRecordsDay(date);
+  });
+  $(root, "dbCorrections").addEventListener("change", (e) => {
+    if (e.target.id === "showResolvedCorrections") {
+      showResolvedCorrections = e.target.checked;
+      $(root, "dbCorrections").innerHTML = correctionsHtml();
+    }
+  });
+  loadCorrections(root);
+}
+
+async function loadCorrections(root) {
+  try {
+    corrections = await fetchCorrectionsStatus();
+  } catch (err) {
+    toast("Couldn't load corrections needed: " + (err.message || ""));
+    return;
+  }
+  $(root, "dbCorrections").innerHTML = correctionsHtml();
 }
 
 async function loadAll(root) {

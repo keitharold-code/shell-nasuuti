@@ -132,3 +132,18 @@ export async function fetchRecallsAndReturns(from, to) {
   if (error) throw error;
   return data ?? [];
 }
+
+// ---------------------------------------------------------------------------
+// Phase 6 — "Corrections needed" resolution check. A plain table read,
+// not an RPC: status/edited_after_submit are the same two columns the
+// Days inbox already reads directly, under the same RLS.
+// ---------------------------------------------------------------------------
+
+export async function fetchDayRecordStatuses(dates) {
+  const { data, error } = await supabase
+    .from("day_records")
+    .select("trading_date, status, edited_after_submit")
+    .in("trading_date", dates);
+  if (error) throw error;
+  return data ?? [];
+}

@@ -17,6 +17,7 @@ import {
   draftForecourtCashDrops, listSafeCounts, pettyCashLedger,
 } from "../lib/records.js";
 import { toast } from "../lib/toast.js";
+import { consumePendingRecordsDate } from "../lib/nav.js";
 
 let records = [];
 let statusFilter = "";
@@ -402,4 +403,10 @@ export function renderRecords(root) {
   } else {
     refreshInbox(root);
   }
+  // The dashboard's Corrections-needed list (Phase 6) links straight to
+  // a day's review — openReview() fetches that day's own data
+  // independently of whatever the inbox happens to be showing, so this
+  // doesn't need to wait on refreshInbox().
+  const pending = consumePendingRecordsDate();
+  if (pending) openReview(root, pending);
 }
