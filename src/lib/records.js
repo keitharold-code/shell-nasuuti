@@ -533,3 +533,14 @@ export async function confirmFuelOrderMatch(orderId, deliveryId) {
   const { error } = await supabase.rpc("confirm_fuel_order_match", { p_order_id: orderId, p_delivery_id: deliveryId });
   if (error) throw error;
 }
+
+// ---------------------------------------------------------------------------
+// Credit-limit override (spec 2.3) — director-only, admin RLS on the
+// table itself does the authorization; this is a same-day, same-
+// customer grant that lifts fn_day_flags()'s credit_limit block.
+// ---------------------------------------------------------------------------
+
+export async function grantCreditLimitOverride(date, customerId, reason) {
+  const { error } = await supabase.from("credit_limit_overrides").insert({ customer_id: customerId, trading_date: date, reason });
+  if (error) throw error;
+}

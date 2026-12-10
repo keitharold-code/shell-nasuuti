@@ -6,7 +6,7 @@
 // reads.
 
 import { dmy, ugx, lit, esc } from "../lib/format.js";
-import { fetchDayReport } from "../lib/data.js";
+import { fetchDayReport, listCustomers } from "../lib/data.js";
 import {
   listDayRecords, fetchDayRecord, approveDayRecord, returnDayRecord, returnDayRecordToCashier,
   listDayRecordEvents, unlockSafeCount, fetchDayFlags, listFlagExplanations,
@@ -15,6 +15,7 @@ import {
   draftDeliveries, draftOtherOwnUse, listDraftCreditPrepaidDraws,
   listDraftRecoveries, listDraftPrepaidDeposits, listDraftExpenses, draftOtherIncome,
   draftForecourtCashDrops, listSafeCounts, pettyCashLedger,
+  grantCreditLimitOverride,
 } from "../lib/records.js";
 import { toast } from "../lib/toast.js";
 import { consumePendingRecordsDate } from "../lib/nav.js";
@@ -79,6 +80,8 @@ function build(root) {
   $(root, "reviewBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-unlock]");
     if (b) onUnlockSafeCount(root, b.dataset.unlock);
+    const o = e.target.closest("[data-override-customer]");
+    if (o) onGrantCreditOverride(root, o.dataset.overrideCustomer);
   });
   $(root, "reviewBody").addEventListener("change", (e) => {
     const ex = e.target.closest("[data-exception]");
@@ -147,7 +150,10 @@ function flagsReadonlyHtml(flags, explanations) {
   let h = "<h3 style='margin-top:16px'>Flags</h3>";
   flags.forEach((f) => {
     if (f.severity === "error") {
-      h += `<div class="notice err">[${f.role}] ${esc(f.message)}</div>`;
+      const overrideBtn = f.code === "credit_limit"
+        ? ` <button class="btn danger" data-override-customer="${esc(f.message.split(":")[0])}" style="padding:2px 8px;font-size:12px">Override</button>`
+        : "";
+      h += `<div class="notice err">[${f.role}] ${esc(f.message)}${overrideBtn}</div>`;
     } else {
       const ex = explanations.find((e) => e.role === f.role && e.flag_code === f.code);
       h += `<div class="notice warn">[${f.role}] ${esc(f.message)}${ex ? ` — <i>${esc(ex.explanation)}</i>` : " (not yet explained)"}</div>`;
@@ -392,6 +398,24 @@ async function onUnlockSafeCount(root, shift) {
     openReview(root, openDate);
   } catch (err) {
     toast("Couldn't unlock: " + (err.message || ""));
+  }
+}
+
+async function onGrantCreditOverride(root, customerName) {
+  const reason = prompt(`Reason for overriding ${customerName}'s credit limit on ${dmy(openDate)} (required):`);
+  if (!reason || !reason.trim()) return;
+  try {
+    const customers = await listCustomers();
+    const customer = customers.find((c) => c.name === customerName.trim());
+    if (!customer) {
+      toast(`Couldn't find a customer named "${customerName.trim()}".`);
+      return;
+    }
+    await grantCreditLimitOverride(openDate, customer.id, reason.trim());
+    toast("Credit limit override granted.");
+    openReview(root, openDate);
+  } catch (err) {
+    toast("Couldn't grant the override: " + (err.message || ""));
   }
 }
 
