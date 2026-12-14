@@ -2,15 +2,25 @@
 // data about a real, one-time backlog from the Nov/Dec 2026 audits, not
 // something a future migration should keep editing — CLAUDE.md's own
 // rule ("do not auto-fix... the Directors will correct them through the
-// app") means nothing here ever writes to a record; it only watches
-// day_records for the one signal that means "this day was reopened,
-// corrected and re-approved" (edited_after_submit, set by Phase 1's
-// transition_day_record() the moment a director reopens an already-
-// approved day) and reports whether every date an item touches has
-// that flag set. A multi-date item resolves only once ALL its dates do
-// — fixing one of four corrupted meter days, for instance, leaves the
-// other three still wrong.
+// app") means nothing here ever writes to a record.
+//
+// Resolution is tracked per ITEM (correction_item_status, 0052), not
+// inferred from a date. The original design watched day_records for
+// "this day was reopened, corrected and re-approved" (edited_after_submit)
+// and required every date an item touches to carry that flag — that
+// held only while a date hosted at most one open item. It broke the
+// first time two unrelated items shared a date: a scripted fix for #10
+// (duplicate petty cash, 29 Nov/1 Dec) and #2/#3 (meter openings, 2 Dec)
+// flipped edited_after_submit on those three dates as a side effect,
+// which silently marked #5 (a 29 Nov delivery duplicate) and #9 (a
+// 1-2 Dec banking-figure duplicate) "resolved" too — neither had
+// actually been looked at. A correction is resolved when a director
+// says so (set_correction_item_resolved, admin-only), never when the
+// day it happens to share a date with gets touched for an unrelated
+// reason. The day-records signal is kept as "data touched" context
+// alongside that, not as the verdict.
 
+import { supabase } from "./supabase.js";
 import { fetchDayRecordStatuses } from "./dashboard.js";
 
 export const CORRECTIONS = [
@@ -90,12 +100,39 @@ export const CORRECTIONS = [
 
 export async function fetchCorrectionsStatus() {
   const allDates = [...new Set(CORRECTIONS.flatMap((c) => c.dates))];
-  const statuses = await fetchDayRecordStatuses(allDates);
+  const [statuses, itemStatuses] = await Promise.all([
+    fetchDayRecordStatuses(allDates),
+    fetchCorrectionItemStatuses(),
+  ]);
   const byDate = Object.fromEntries(statuses.map((s) => [s.trading_date, s]));
+  const byId = Object.fromEntries(itemStatuses.map((s) => [s.correction_id, s]));
 
   return CORRECTIONS.map((c) => {
     const dateStatuses = c.dates.map((d) => byDate[d]);
-    const resolved = dateStatuses.every((s) => s && s.status === "APPROVED" && s.edited_after_submit);
-    return { ...c, resolved, dateStatuses };
+    // Context only: every date the item touches has been reopened,
+    // corrected and re-approved at least once. Never the resolution
+    // verdict on its own -- a date can carry this from an UNRELATED
+    // fix (see note above), so it's shown as "data touched", not "done".
+    const dataTouched = dateStatuses.every((s) => s && s.status === "APPROVED" && s.edited_after_submit);
+    const itemStatus = byId[c.id];
+    const resolved = itemStatus?.resolved === true;
+    return { ...c, resolved, dataTouched, note: itemStatus?.note ?? null, dateStatuses };
   });
+}
+
+async function fetchCorrectionItemStatuses() {
+  const { data, error } = await supabase
+    .from("correction_item_status")
+    .select("correction_id, resolved, note, updated_at");
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function setCorrectionResolved(correctionId, resolved, note) {
+  const { error } = await supabase.rpc("set_correction_item_resolved", {
+    p_correction_id: correctionId,
+    p_resolved: resolved,
+    p_note: note || null,
+  });
+  if (error) throw error;
 }

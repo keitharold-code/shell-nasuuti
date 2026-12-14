@@ -16,7 +16,7 @@ import {
 } from "../lib/dashboard.js";
 import { fetchRecordsSettings } from "../lib/records.js";
 import { getState } from "../lib/store.js";
-import { fetchCorrectionsStatus } from "../lib/corrections.js";
+import { fetchCorrectionsStatus, setCorrectionResolved } from "../lib/corrections.js";
 import { goToRecordsDay } from "../lib/nav.js";
 import { toast } from "../lib/toast.js";
 
@@ -84,19 +84,29 @@ function correctionsHtml() {
 
   const itemHtml = (c) => {
     const dateLinks = c.dates.map((d) => `<button class="linklike" data-goto="${d}">${dmy(d)}</button>`).join(", ");
+    const touchedHint = c.resolved
+      ? ""
+      : `<span class="hint">${c.dataTouched ? "Every date here has been re-approved since — but that can happen for an unrelated fix. Confirm before marking this resolved." : "Data not yet corrected on at least one date."}</span>`;
+    const noteHtml = c.resolved && c.note ? `<span class="hint">${c.note}</span>` : "";
+    const actionBtn = c.resolved
+      ? `<button class="linklike" data-unresolve="${c.id}">Reopen — still needs correction</button>`
+      : `<button class="linklike" data-resolve="${c.id}">Mark resolved…</button>`;
     return `
       <div class="kpi" style="border-left:3px solid ${c.resolved ? "var(--go)" : "var(--signal)"}">
         <span>${c.resolved ? "Resolved" : "Needs correction"}</span>
         <b class="num" style="font-size:16px">${c.title}</b>
         <span>${c.detail}</span>
         <span>${dateLinks}</span>
+        ${touchedHint}
+        ${noteHtml}
+        ${actionBtn}
       </div>
     `;
   };
 
   return `
     <h2>Corrections needed <small>${unresolved.length} open, ${resolved.length} resolved</small></h2>
-    <p class="hint" style="margin-top:0">From the Nov/Dec 2026 audits. Nothing here is auto-fixed — a director corrects the day itself (Reopen → edit → re-approve); this list clears an item on its own once every date it names has been re-approved.</p>
+    <p class="hint" style="margin-top:0">From the Nov/Dec 2026 audits. Nothing here is auto-fixed — a director corrects the day itself (Reopen → edit → re-approve), then marks the item resolved below. Resolution is tracked per item, not inferred from the date — two unrelated issues can share a date, so fixing one never marks another "done" on its own.</p>
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-bottom:10px">
       <input type="checkbox" id="showResolvedCorrections" style="width:auto" ${showResolvedCorrections ? "checked" : ""}>
       Show resolved items too
@@ -681,7 +691,11 @@ function build(root) {
 
   $(root, "dbCorrections").addEventListener("click", (e) => {
     const date = e.target.dataset.goto;
-    if (date) goToRecordsDay(date);
+    if (date) { goToRecordsDay(date); return; }
+    const resolveId = e.target.dataset.resolve;
+    if (resolveId) { onMarkCorrectionResolved(root, Number(resolveId)); return; }
+    const unresolveId = e.target.dataset.unresolve;
+    if (unresolveId) { onMarkCorrectionUnresolved(root, Number(unresolveId)); return; }
   });
   $(root, "dbCorrections").addEventListener("change", (e) => {
     if (e.target.id === "showResolvedCorrections") {
@@ -700,6 +714,29 @@ async function loadCorrections(root) {
     return;
   }
   $(root, "dbCorrections").innerHTML = correctionsHtml();
+}
+
+async function onMarkCorrectionResolved(root, id) {
+  const note = prompt("How was this corrected (required — e.g. which day was reopened, what the real figure was)?:");
+  if (!note || !note.trim()) return;
+  try {
+    await setCorrectionResolved(id, true, note.trim());
+    toast("Marked resolved.");
+    await loadCorrections(root);
+  } catch (err) {
+    toast("Couldn't mark resolved: " + (err.message || ""));
+  }
+}
+
+async function onMarkCorrectionUnresolved(root, id) {
+  if (!confirm("Reopen this item as still needing correction?")) return;
+  try {
+    await setCorrectionResolved(id, false, null);
+    toast("Reopened.");
+    await loadCorrections(root);
+  } catch (err) {
+    toast("Couldn't reopen: " + (err.message || ""));
+  }
 }
 
 async function loadAll(root) {
