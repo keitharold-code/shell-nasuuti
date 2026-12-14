@@ -92,9 +92,9 @@ export const CORRECTIONS = [
   },
   {
     id: 12,
-    title: "Filters added into Lubes",
-    detail: "26, 27, 28 Nov and 1 Dec, and days in 3–7 Dec — split the filter sales out of lubes now that the Filters line exists.",
-    dates: ["2026-11-26", "2026-11-27", "2026-11-28", "2026-12-01", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"],
+    title: "Filters added into Lubes, 1 Dec onward",
+    detail: "26–28 Nov are expected mixed (pre-agreement, before the Filters tab existed) and need no correction. 1 Dec and 3–7 Dec are different: the team agreed to start using the Filters tab from 1 Dec, but the tab itself wasn't actually live in production until the Phase 1–6 catch-up migrations landed this week — so this isn't anyone missing the agreement, the tool just wasn't deployed yet. Split the filter sales out of lubes for these six days now that it is.",
+    dates: ["2026-12-01", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"],
   },
 ];
 
