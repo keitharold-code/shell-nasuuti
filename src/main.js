@@ -6,6 +6,24 @@ import { renderSetPassword } from "./pages/setPassword.js";
 import { mountApp } from "./app.js";
 import { teardownData } from "./lib/data.js";
 
+// A focused <input type="number"> silently changes its value when the
+// mouse wheel scrolls over it, in Chrome and Firefox -- a manager
+// scrolling the page with their cursor still sitting over a dip or
+// meter reading they just typed can corrupt it without ever meaning
+// to touch that field again. Blurring the input on wheel (rather than
+// preventDefault, which would also block the page from scrolling
+// under the cursor) just removes focus, so the scroll scrolls the
+// page like it would over any other input type.
+document.addEventListener(
+  "wheel",
+  (e) => {
+    if (document.activeElement?.type === "number") {
+      document.activeElement.blur();
+    }
+  },
+  { passive: true }
+);
+
 const root = document.getElementById("app");
 let lastRenderKey;
 
